@@ -1,0 +1,25 @@
+# 构建产物
+_build/
+*.exe
+*.lib
+*.exp
+*.obj
+
+# MoonBit 包缓存（第三方依赖）
+.mooncakes/
+
+# 运行时产物与临时文件
+*.log
+desktop-dbg.log
+mooncoder-tmp-*
+mooncoder-body.json
+temp/
+
+# 凭据 —— 绝不入库
+secrets/
+zai_key.txt
+*key*.txt
+
+# 会话数据（用户数据不入库）
+mooncoder-sessions.json
+mooncoder-ui.json

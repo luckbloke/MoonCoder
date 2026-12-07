@@ -1,0 +1,20 @@
+import {
+  "f4ah6o/gpui/windows" @native,
+  "f4ah6o/gpui/platform",
+  "f4ah6o/gpui/primitives",
+  "f4ah6o/gpui/scene",
+  "f4ah6o/gpui/diagnostics",
+  "mooncoder" @mooncoder,
+  "moonbitlang/core/json" @json,
+  "moonbitlang/core/encoding/utf8" @utf8,
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/external_loop_integration",
+}
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "desktop_stub.c" ],
+)
+
+pkgtype(kind: "executable")

@@ -1,0 +1,274 @@
+// Provider protocol — native async HTTP via moonbitlang/core/async.
+// Streaming (SSE) transport for the CLI; sync curl transport for the gpui loop.
+
+pub fn auth_headers(api_key : String) -> Map[@http.CaseInsensitiveString, String] {
+  let m : Map[@http.CaseInsensitiveString, String] = Map([])
+  m.set(@http.CaseInsensitiveString("Authorization"), "Bearer " + api_key)
+  m.set(@http.CaseInsensitiveString("Content-Type"), "application/json")
+  m
+}
+
+fn bytes_to_text(b : Bytes) -> String {
+  try @utf8.decode(b.exact_view()) catch {
+    _ => ""
+  }
+}
+
+/// Non-streaming native async HTTP POST. Network/TLS errors raise; non-200
+/// responses are normalized into `{"error":{"message":...}}`.
+pub async fn native_http_post(cfg : Config, body : String) -> String raise {
+  let (header, message_body) = @http.post_text(
+    cfg.base_url + "/chat/completions",
+    body,
+    headers=auth_headers(cfg.api_key),
+  )
+  let text = bytes_to_text(message_body.binary())
+  if header.code != 200 {
+    return "{\"error\":{\"message\":\"HTTP \{header.code}: \{json_escape(text)}\"}}"
+  }
+  text
+}
+
+/// Synchronous curl-based transport (used by the gpui desktop loop).
+pub fn curl_post(cfg : Config, body : String) -> String {
+  js_http_post(cfg.base_url + "/chat/completions", body, cfg.api_key)
+}
+
+// ---- streaming (SSE) ----
+
+/// One accumulating tool-call slot from streamed deltas.
+priv struct StreamToolCall {
+  mut id : String
+  mut name : String
+  args : StringBuilder
+  mut stream_started : Bool
+}
+
+/// POST with `"stream":true`, parse SSE deltas, invoke `on_delta` for each
+/// content fragment, and return a synthesized non-stream response JSON
+/// (`{"choices":[{"message":{"content":..,"tool_calls":[..]}}]}`) that
+/// `agent_step` can consume unchanged.
+pub async fn native_http_post_stream(
+  cfg : Config,
+  body : String,
+  on_delta~ : (String) -> Unit,
+  on_reasoning~ : (String) -> Unit = _ => (),
+) -> String raise {
+  let stream_body = if body.contains("\"messages\"") {
+    // insert "stream":true before the closing brace
+    let n = body.length()
+    body.substring(start=0, end=n - 1) + ",\"stream\":true}"
+  } else {
+    body
+  }
+  let conn = @http.post_stream(
+    cfg.base_url + "/chat/completions",
+    headers=auth_headers(cfg.api_key),
+  )
+  conn.text.write_string(stream_body)
+  log_append("stream 请求体 \{stream_body.length()} 字符")
+  let header = conn.end_request()
+  log_append("stream 连接建立, HTTP \{header.code}")
+  if header.code != 200 {
+    let all = conn.text.read_all()
+    log_append("stream 非200响应 \{all.length()} 字节")
+    return "{\"error\":{\"message\":\"HTTP \{header.code}: \{json_escape(all)}\"}}"
+  }
+  let content = StringBuilder()
+  let tools : Array[StreamToolCall] = []
+  let mut done = false
+  let mut line_count = 0
+  let mut saw_reasoning = false
+  let mut saw_content = false
+  let mut timed_out = false
+  while !done {
+    // hardening: never block forever waiting for an SSE line (60s cap)
+    let line = match @async.with_timeout_opt(60000, async fn() {
+      try conn.text.read_line() catch {
+        _ => None // transport error → treated like server close below
+      }
+    }) {
+      Some(l) => l
+      None => {
+        timed_out = true
+        log_append("stream read_line 超时(60s)，共 \{line_count} 行")
+        break
+      }
+    }
+    match line {
+      Some(l) => {
+        line_count = line_count + 1
+        if line_count == 1 || line_count % 50 == 0 {
+          log_append("stream 行 \{line_count}")
+        }
+        let l = l.trim().to_owned()
+        if l == "" || l.starts_with(":") {
+          continue
+        }
+        let payload = if l.starts_with("data:") {
+          l.substring(start=5).trim().to_owned()
+        } else {
+          continue
+        }
+        if payload == "[DONE]" {
+          log_append("stream 收到 [DONE]")
+          break
+        }
+        if payload.contains("tool_calls") || payload.contains("finish_reason") {
+          let cut = if payload.length() > 400 { 400 } else { payload.length() }
+          log_append("stream raw delta \{payload.length()} 字符")
+        }
+        let parsed = parse_json_or(payload)
+        match parsed {
+          @json.Object(map) => {
+            // {"choices":[{"delta":{"content":..,"tool_calls":[..]},"finish_reason":..}]}
+            let delta = match map.get("choices") {
+              Some(@json.Array(arr)) if arr.length() > 0 =>
+                match arr[0] {
+                  @json.Object(c) =>
+                    match c.get("delta") {
+                      Some(@json.Object(d)) => Some(d)
+                      _ => None
+                    }
+                  _ => None
+                }
+              _ => None
+            }
+            match delta {
+              Some(d) => {
+                match d.get("reasoning_content") {
+                  Some(@json.String(s)) if s != "" => {
+                    if !saw_reasoning {
+                      saw_reasoning = true
+                      log_append("stream 首个 reasoning delta")
+                    }
+                    on_reasoning(s)
+                  }
+                  _ => ()
+                }
+                match d.get("content") {
+                  Some(@json.String(s)) if s != "" => {
+                    if !saw_content {
+                      saw_content = true
+                      log_append("stream 首个 content delta")
+                    }
+                    on_delta(s)
+                    content.write_string(s)
+                  }
+                  _ => ()
+                }
+                match d.get("tool_calls") {
+                  Some(@json.Array(arr)) =>
+                    for tc in arr {
+                      match tc {
+                        @json.Object(o) => {
+                          let id = str_field(o, "id")
+                          // GLM streams the id double-encoded (a JSON string
+                          // containing quoted text); strip wrapping quotes.
+                          let id = strip_wrap_quotes(id)
+                          // a new id (or the first slot) starts a new tool call
+                          if tools.length() == 0 || id != "" {
+                            let last = if tools.length() > 0 {
+                              Some(tools[tools.length() - 1])
+                            } else {
+                              None
+                            }
+                            let is_new = match last {
+                              None => true
+                              Some(slot) => id != "" && slot.name != "" && id != slot.id
+                            }
+                            if is_new {
+                              tools.push({ id, name: "", args: StringBuilder::new(), stream_started: false })
+                            }
+                          }
+                          let slot = tools[tools.length() - 1]
+                          if id != "" {
+                            slot.id = id
+                          }
+                          if !slot.stream_started {
+                            slot.stream_started = true
+                            log_append("stream 工具调用开始 (slot \{tools.length() - 1})")
+                          }
+                          match o.get("function") {
+                            Some(@json.Object(f)) => {
+                              let name = str_field(f, "name")
+                              if name != "" {
+                                slot.name = name
+                              }
+                              match f.get("arguments") {
+                                Some(@json.String(a)) => slot.args.write_string(a)
+                                _ => ()
+                              }
+                            }
+                            _ => ()
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                  _ => ()
+                }
+              }
+              None => ()
+            }
+            // finish_reason present → the model turn is complete
+            match map.get("choices") {
+              Some(@json.Array(arr)) if arr.length() > 0 =>
+                match arr[0] {
+                  @json.Object(c) =>
+                    match c.get("finish_reason") {
+                      Some(@json.String(fr)) => {
+                        log_append("stream finish_reason=\{fr}")
+                        done = true
+                      }
+                      _ => ()
+                    }
+                  _ => ()
+                }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      // stream closed by the server
+      None => {
+        log_append("stream 服务器关闭连接, 共 \{line_count} 行")
+        done = true
+      }
+    }
+  }
+  if timed_out && content.to_string() == "" && tools.length() == 0 {
+    return "{\"error\":{\"message\":\"SSE 60 秒无数据，已中断\"}}"
+  }
+  // synthesize a non-stream style response
+  let buf = StringBuilder()
+  buf.write_string("{\"choices\":[{\"message\":{\"content\":")
+  buf.write_string(json_escape(content.to_string()))
+  buf.write_string(",\"tool_calls\":")
+  if tools.length() == 0 {
+    buf.write_string("null")
+  } else {
+    buf.write_string("[")
+    for i, t in tools {
+      if i > 0 {
+        buf.write_string(",")
+      }
+      buf.write_string(
+        "{\"id\":" +
+        json_escape(if t.id == "" { "call_\{i}" } else { t.id }) +
+        ",\"type\":\"function\",\"function\":{\"name\":" +
+        json_escape(t.name) +
+        ",\"arguments\":" +
+        json_escape(t.args.to_string()) +
+        "}}",
+      )
+    }
+    buf.write_string("]")
+  }
+  buf.write_string("}}]}")
+  let synth = buf.to_string()
+  let cut = if synth.length() > 600 { 600 } else { synth.length() }
+  log_append("stream 合成响应 \{synth.length()} 字符")
+  synth
+}

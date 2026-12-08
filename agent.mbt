@@ -7,6 +7,7 @@ let system_prompt : String =
   #|先判断任务复杂度：简单问题直接用常识简洁回答，不要为了“获取上下文”而调用工具；
   #|只有复杂任务，或确实需要本机文件事实时，才使用工具并分步执行。
   #|优先用工具获取事实而不是猜测；如果某个命令失败，换用 Windows 语法重试，不要反复尝试 Unix 命令。
+  #|你可以直接查看用户随消息发送的图片附件（多模态）；不要用工具读取图片文件。
 
 /// 轻量对话系统提示：用于问候 / 致谢 / 闲聊等无需工具或规划的场景。
 /// 关键约束是「不要调用任何工具」——避免模型对一句「你好」也去遍历代码库。
@@ -212,9 +213,42 @@ pub async fn run_once_stream_with_callback(
   system~ : String = system_prompt,
   should_stop~ : () -> Bool = fn() { false },
   on_retry~ : (Int, Int) -> Unit = fn(_, _) {},
+  image_paths~ : Array[String] = [],
 ) -> Unit {
-  log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 (system=\{system.length()}) ===")
-  let messages : Array[Msg] = [Msg::System(system), Msg::User(prompt)]
+  log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 (system=\{system.length()}) image_paths=\{image_paths.length()} ===")
+  // 多模态：图片附件读字节 → base64 → data URL（后台任务中执行，不阻塞 UI）
+  let images : Array[(String, String)] = []
+  for p in image_paths {
+    let size = js_path_size(p)
+    if size > 10_000_000 {
+      log_append("图片附件超限(\{size} 字节 >10MB)，跳过: \{p}")
+      continue
+    }
+    match js_read_file_bytes(p) {
+      Some(bytes) => {
+        let b64 = @base64.encode(bytes.exact_view())
+        let mime = if p.has_suffix(".jpg") || p.has_suffix(".jpeg") {
+          "image/jpeg"
+        } else if p.has_suffix(".gif") {
+          "image/gif"
+        } else if p.has_suffix(".webp") {
+          "image/webp"
+        } else if p.has_suffix(".bmp") {
+          "image/bmp"
+        } else {
+          "image/png"
+        }
+        images.push((mime, b64))
+        log_append("图片附件已编码 \{mime} \{b64.length()} base64 字符")
+      }
+      None => log_append("图片附件读取失败: \{p}")
+    }
+  }
+  let messages : Array[Msg] = if images.length() > 0 {
+    [Msg::System(system), Msg::UserMultimodal(prompt, images)]
+  } else {
+    [Msg::System(system), Msg::User(prompt)]
+  }
   let working : Array[Msg] = messages.copy()
   let mut round = 0
   let mut tools_on = true
@@ -342,9 +376,42 @@ pub async fn run_chat_stream_with_callback(
   on_done~ : (Result[String, String]) -> Unit,
   system~ : String = chat_system_prompt,
   should_stop~ : () -> Bool = fn() { false },
+  image_paths~ : Array[String] = [],
 ) -> Unit {
   log_append("=== 轻量对话: model=\{cfg.model} prompt \{prompt.length()} 字符 ===")
-  let body = encode_chat_request(cfg, prompt, system~)
+  // 多模态：图片附件读字节 → base64 → data URL（与工具路径同机制）
+  let images : Array[(String, String)] = []
+  for p in image_paths {
+    let size = js_path_size(p)
+    if size > 10_000_000 {
+      log_append("图片附件超限(\{size} 字节 >10MB)，跳过: \{p}")
+      continue
+    }
+    match js_read_file_bytes(p) {
+      Some(bytes) => {
+        let b64 = @base64.encode(bytes.exact_view())
+        let mime = if p.has_suffix(".jpg") || p.has_suffix(".jpeg") {
+          "image/jpeg"
+        } else if p.has_suffix(".gif") {
+          "image/gif"
+        } else if p.has_suffix(".webp") {
+          "image/webp"
+        } else if p.has_suffix(".bmp") {
+          "image/bmp"
+        } else {
+          "image/png"
+        }
+        images.push((mime, b64))
+        log_append("图片附件已编码 \{mime} \{b64.length()} base64 字符")
+      }
+      None => log_append("图片附件读取失败: \{p}")
+    }
+  }
+  let body = if images.length() > 0 {
+    encode_chat_request_multimodal(cfg, prompt, images, system~)
+  } else {
+    encode_chat_request(cfg, prompt, system~)
+  }
   let mut result : Result[String, String] = Err("网络错误")
   let mut failed = false
   let resp_text = try native_http_post_stream(cfg, body, on_delta~, on_reasoning~, should_stop~) catch {
@@ -645,8 +712,30 @@ pub fn encode_request(
 }
 
 ///| 编码自测样例历史（含工具轮），供外部编码验证使用。
-pub fn test_history() -> Array[Msg] {
-  [
+/// 多模态自测：读图片 → base64 → UserMultimodal → encode_messages 输出检查。
+pub async fn multimodal_selftest(path : String) -> Unit {
+  let size = js_path_size(path)
+  println("[M1] 图片大小=\{size} 字节")
+  match js_read_file_bytes(path) {
+    Some(bytes) => {
+      let b64 = @base64.encode(bytes.exact_view())
+      let head = substr_by_code(b64, 0, 16)
+      println("[M2] base64 长度=\{b64.length()} 前16=\{head}")
+      let msg = Msg::UserMultimodal(
+        "这张图片里画的是什么？",
+        [("image/png", b64)],
+      )
+      let body = encode_messages([msg])
+      let has_url = body.contains("image_url")
+      let has_data = body.contains("data:image/png;base64,")
+      let has_text = body.contains("\"type\":\"text\"")
+      println("[M3] 多模态编码: image_url=\{has_url} dataURL=\{has_data} text_part=\{has_text} 总长=\{body.length()}")
+    }
+    None => println("[M2] 读取失败")
+  }
+}
+
+pub fn test_history() -> Array[Msg] {  [
     Msg::System("SYS"),
     Msg::User("ping"),
     Msg::AssistantTools(
@@ -666,6 +755,7 @@ pub fn flatten_history_to_text(messages : Array[Msg]) -> Array[Msg] {
     match m {
       Msg::System(s) => out.push(Msg::System(s))
       Msg::User(s) => out.push(Msg::User(s))
+      Msg::UserMultimodal(s, _imgs) => out.push(Msg::User(s)) // 降级：图片直发不支持
       Msg::Assistant(s) => out.push(Msg::Assistant(s))
       Msg::AssistantTools(s, calls) => {
         let sb = StringBuilder()
@@ -729,6 +819,32 @@ fn encode_chat_request(
   "{\"role\":\"user\",\"content\":" + json_escape(prompt) + "}]}"
 }
 
+///|
+/// 轻量对话多模态请求：user content 为数组（text + image_url data URL）。
+fn encode_chat_request_multimodal(
+  cfg : Config,
+  prompt : String,
+  images : Array[(String, String)],
+  system~ : String = chat_system_prompt,
+) -> String {
+  let buf = StringBuilder()
+  buf.write_string(
+    "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
+    "{\"role\":\"system\",\"content\":" + json_escape(system) + "}," +
+    "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":" +
+    json_escape(prompt) + "}",
+  )
+  for _i, img in images {
+    let (mime, b64) = img
+    buf.write_string(
+      ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:" +
+      mime + ";base64," + b64 + "\"}}",
+    )
+  }
+  buf.write_string("]}]}")
+  buf.to_string()
+}
+
 /// Encode conversation messages WITHOUT the surrounding brackets (the caller
 /// assembles the final array and prepends system entries).
 fn encode_message_items(messages : Array[Msg]) -> String {
@@ -745,6 +861,22 @@ fn encode_message_items(messages : Array[Msg]) -> String {
     buf.write_string(match m {
       Msg::System(_) => ""
       Msg::User(s) => "{\"role\":\"user\",\"content\":" + json_escape(s) + "}"
+      Msg::UserMultimodal(s, images) => {
+        // OpenAI vision 格式：content 数组（text + image_url data URL parts）
+        let mb = StringBuilder()
+        mb.write_string("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":")
+        mb.write_string(json_escape(s))
+        mb.write_string("}")
+        for i2, img in images {
+          let (mime, b64) = img
+          mb.write_string(
+            ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:" +
+            mime + ";base64," + b64 + "\"}}",
+          )
+        }
+        mb.write_string("]}")
+        mb.to_string()
+      }
       Msg::Assistant(s) => "{\"role\":\"assistant\",\"content\":" + json_escape(s) + "}"
       Msg::AssistantTools(s, calls) => {
         let tb = StringBuilder()

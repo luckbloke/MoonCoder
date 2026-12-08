@@ -13,6 +13,8 @@ pub fn Config::make(api_key : String, base_url : String, model : String) -> Conf
 pub enum Msg {
   System(String)
   User(String)
+  /// 多模态用户消息：文本 + 图片附件（mime, base64），OpenAI vision 格式直发
+  UserMultimodal(String, Array[(String, String)])
   Assistant(String)
   /// assistant turn that issued tool calls: content + the raw calls
   AssistantTools(String, Array[ToolCall])
@@ -33,6 +35,20 @@ pub fn encode_messages(messages : Array[Msg]) -> String {
         buf.write_string("{\"role\":\"system\",\"content\":" + json_escape(s) + "}")
       Msg::User(s) =>
         buf.write_string("{\"role\":\"user\",\"content\":" + json_escape(s) + "}")
+      Msg::UserMultimodal(s, images) => {
+        // OpenAI vision 格式：content 为数组（text + image_url parts）
+        buf.write_string("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":")
+        buf.write_string(json_escape(s))
+        buf.write_string("}")
+        for i2, img in images {
+          let (mime, b64) = img
+          buf.write_string(
+            ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:" +
+            mime + ";base64," + b64 + "\"}}",
+          )
+        }
+        buf.write_string("]}")
+      }
       Msg::Assistant(s) =>
         if s == "" {
           // placeholder for an assistant turn that only issued tool calls

@@ -72,6 +72,7 @@ async fn agent_turn(
   on_tool_result~ : (String) -> Unit,
   confirm~ : async (String, String) -> Bool,
   dangerous~ : Array[String],
+  should_stop~ : () -> Bool,
 ) -> Result[String, String] {
   let result : Ref[Result[String, String]] = Ref(Err("agent 未返回结果"))
   @mooncoder.run_once_stream_with_callback(
@@ -85,6 +86,7 @@ async fn agent_turn(
     confirm~,
     dangerous~,
     system~,
+    should_stop~,
   )
   result.val
 }
@@ -103,6 +105,7 @@ pub async fn run_pipeline(
   on_tool_result~ : (String) -> Unit = _ => (),
   confirm~ : async (String, String) -> Bool = async fn(_, _) { true },
   dangerous~ : Array[String] = ["run_command", "write_file"],
+  should_stop~ : () -> Bool = fn() { false },
   on_done~ : (Result[String, String]) -> Unit,
 ) -> Unit {
   // ---- 1. 规划 ----
@@ -121,6 +124,7 @@ pub async fn run_pipeline(
     on_tool_result~,
     confirm~,
     dangerous~,
+    should_stop~,
   ) {
     Ok(s) => s
     Err(e) => {
@@ -145,6 +149,7 @@ pub async fn run_pipeline(
     on_tool_result~,
     confirm~,
     dangerous~,
+    should_stop~,
   ) {
     Ok(s) => s
     Err(e) => {
@@ -191,6 +196,7 @@ pub async fn run_pipeline(
             on_tool_result~,
             confirm~,
             dangerous~,
+            should_stop~,
           ) {
             Ok(s) =>
               exec_summary = exec_summary + "\n\n[自动修复 round " + round.to_string() + "]\n" + s
@@ -227,6 +233,7 @@ pub async fn run_pipeline(
     on_tool_result~,
     confirm~,
     dangerous~,
+    should_stop~,
   ) {
     Ok(s) => on_done(Ok(s))
     Err(e) => on_done(Err("审查阶段失败: " + e))

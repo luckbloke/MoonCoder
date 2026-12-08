@@ -1032,6 +1032,7 @@ struct AppState {
   sel_off_b : Int
   sidebar_query : String // 侧栏会话搜索
   sidebar_search_focus : Bool
+  attachments : Array[String] // 附件路径列表（不读内容，发送时按类型处理）
 }
 
 ///|
@@ -1091,6 +1092,7 @@ struct UiLayout {
   settings_openfile_rect : @primitives.Rect // 打开配置文件
   settings_edit_save_rect : @primitives.Rect // 编辑表单保存
   settings_edit_cancel_rect : @primitives.Rect // 编辑表单取消
+  att_remove_rects : Array[(Int, @primitives.Rect)] // 附件 chip ✕ 移除命中区
   delgen_stop_rect : @primitives.Rect // 删除生成中会话确认：停止并删除
   delgen_cancel_rect : @primitives.Rect // 删除生成中会话确认：取消
   settings_preset_rects : Array[(Int, @primitives.Rect)] // 添加表单的提供商预设
@@ -1162,6 +1164,7 @@ settings_nav_rects: [],
     settings_openfile_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     settings_edit_save_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     settings_edit_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    att_remove_rects: [],
     delgen_stop_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     delgen_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     settings_preset_rects: [],
@@ -1781,7 +1784,8 @@ fn desktop_split_lines(text : String) -> Array[String] {
 fn desktop_input_height(state : AppState) -> Double {
   let rows = desktop_split_lines(state.input).length()
   let visible = if rows < 1 { 1 } else if rows > 6 { 6 } else { rows }
-  32.0 + visible.to_double() * LINE_HEIGHT + 6.0
+  let chip_row = if state.attachments.length() > 0 { 30.0 } else { 0.0 }
+  32.0 + visible.to_double() * LINE_HEIGHT + 6.0 + chip_row
 }
 
 ///|
@@ -2047,6 +2051,19 @@ fn desktop_scene(ctx : DesktopCtx) -> @scene.SceneSnapshot {
     bounds : @primitives.Rect,
     color : @primitives.Color,
   ) => {
+    // Bug B 防护：非法/越界 quad 不发射（NaN、非正尺寸、完全出视界都会
+    // 造成 D3D11 合成异常——黑色矩形渲染损坏的根因）
+    let w = bounds.size().width()
+    let hgt = bounds.size().height()
+    if w.is_nan() || hgt.is_nan() || w <= 0.0 || hgt <= 0.0 {
+      return
+    }
+    if bounds.right() < 0.0 || bounds.bottom() < 0.0 {
+      return
+    }
+    if bounds.left() > state.width || bounds.top() > state.height {
+      return
+    }
     let id = next_id
     next_id += 1UL
     match
@@ -2069,6 +2086,18 @@ fn desktop_scene(ctx : DesktopCtx) -> @scene.SceneSnapshot {
     size : Double,
     color : @primitives.Color,
   ) => {
+    // Bug B 防护：非法 rect 同样不发射
+    let w = bounds.size().width()
+    let hgt = bounds.size().height()
+    if w.is_nan() || hgt.is_nan() || w <= 0.0 || hgt <= 0.0 {
+      return
+    }
+    if bounds.right() < 0.0 || bounds.bottom() < 0.0 {
+      return
+    }
+    if bounds.left() > state.width || bounds.top() > state.height {
+      return
+    }
     let id = next_id
     next_id += 1UL
     let safe = desktop_sanitize_line(label)
@@ -2093,6 +2122,57 @@ fn desktop_scene(ctx : DesktopCtx) -> @scene.SceneSnapshot {
       Ok(item) => items.push(item)
       Err(_) => ()
     }
+  }
+  // 通用工具栏按钮组件：hover/active 底色 + 图标实测宽度居中 + 文字实测宽度
+  // 居中（active 时图标 accent、文字 header，底部 accent 下划线）。
+  let render_toolbar_button = (
+    rect : @primitives.Rect,
+    icon_text : String,
+    icon_size : Double,
+    label_text : String,
+    label_size : Double,
+    hovered : Bool,
+    active : Bool,
+  ) => {
+    if active {
+      push_quad(rect, theme.msg_user_bg)
+      let lw = desktop_text_width(label_text, label_size)
+      push_quad(
+        @primitives.Rect::new(
+          rect.left() + (rect.size().width() - lw) * 0.5,
+          rect.top() + rect.size().height() - 2.0,
+          lw.clamp(min=24.0, max=rect.size().width() - 8.0),
+          2.0,
+        ).unwrap(),
+        theme.accent,
+      )
+    } else if hovered {
+      push_quad(rect, theme.msg_user_bg)
+    }
+    let iw = desktop_text_width(icon_text, icon_size)
+    emit_text(
+      @primitives.Rect::new(
+        rect.left() + (rect.size().width() - iw) * 0.5,
+        rect.top() + 4.0,
+        iw + 8.0,
+        18.0,
+      ).unwrap(),
+      icon_text,
+      icon_size,
+      if active { theme.accent } else if hovered { theme.header } else { theme.fg },
+    )
+    let lw = desktop_text_width(label_text, label_size)
+    emit_text(
+      @primitives.Rect::new(
+        rect.left() + (rect.size().width() - lw) * 0.5,
+        rect.top() + 22.0,
+        lw + 8.0,
+        14.0,
+      ).unwrap(),
+      label_text,
+      label_size,
+      if active { theme.header } else { theme.dim },
+    )
   }
   // 设置字段的选择高亮 / 光标（文本从 rect.left()+10 开始，垂直居中）
   let field_sel = (
@@ -2197,25 +2277,26 @@ fn desktop_scene(ctx : DesktopCtx) -> @scene.SceneSnapshot {
     16.0,
     theme.fg,
   )
-  // menu items (文件 会话 视图 设置 帮助)
-  let menu_labels : Array[String] = ["文件", "会话", "视图", "设置", "帮助"]
+  // 菜单栏：仅保留 设置 / 帮助，**右起排布**（右边界 = state.width - MARGIN，
+  // 与下方 MoonBit · Agent 标识同一右边界/右边距；「设置」靠右缘、「帮助」在其左）
+  let menu_labels : Array[String] = ["帮助", "设置"]
   let menu_rects : Array[(Int, @primitives.Rect)] = []
-  let mut menu_x = MARGIN + 128.0
+  let mut menu_right = state.width - MARGIN
   for i, label in menu_labels {
     let mw = desktop_text_width(label, 12.0) + 22.0
-    let mr = @primitives.Rect::new(menu_x, 6.0, mw, 28.0).unwrap()
+    menu_right = menu_right - mw
+    let mr = @primitives.Rect::new(menu_right, 6.0, mw, 28.0).unwrap()
     let mh = pt_in(mr, hp0)
     if mh {
       push_quad(mr, theme.msg_user_bg)
     }
     emit_text(
-      @primitives.Rect::new(menu_x + 11.0, 11.0, mw - 16.0, 18.0).unwrap(),
+      @primitives.Rect::new(menu_right + 11.0, 11.0, mw - 16.0, 18.0).unwrap(),
       label,
       12.0,
       if mh { theme.header } else { theme.fg },
     )
     menu_rects.push((i, mr))
-    menu_x = menu_x + mw
   }
   // 顶栏右侧仅保留静态产品标识（模型 chip 已移除，模型管理走设置对话框
   // / 输入区「模型▾」/ /model 命令）。生成计时只在底部状态栏显示，避免重复。
@@ -2255,96 +2336,32 @@ fn desktop_scene(ctx : DesktopCtx) -> @scene.SceneSnapshot {
   let tb_settings_rect = @primitives.Rect::new(MARGIN + 164.0, btn_y, 78.0, btn_h).unwrap()
   let sess_active = ctx.sidebar_open.val
   let ws_active = ctx.workspace_open.val
-  // 会话
-  if sess_active {
-    push_quad(tb_sessions_rect, theme.msg_user_bg)
-    push_quad(
-      @primitives.Rect::new(tb_sessions_rect.left() + 20.0, tb_sessions_rect.top() + btn_h - 2.0, 38.0, 2.0).unwrap(),
-      theme.accent,
-    )
-  } else if pt_in(tb_sessions_rect, hp0) {
-    push_quad(tb_sessions_rect, theme.msg_user_bg)
-  }
-  emit_text(
-    @primitives.Rect::new(
-      tb_sessions_rect.left(),
-      btn_y + 4.0,
-      22.0,
-      18.0,
-    ).unwrap(),
+  render_toolbar_button(
+    tb_sessions_rect,
     "☰",
     15.0,
-    if sess_active { theme.accent } else { theme.fg },
-  )
-  emit_text(
-    @primitives.Rect::new(
-      tb_sessions_rect.left() + (78.0 - desktop_text_width("会话", 10.0)) * 0.5,
-      btn_y + 22.0,
-      36.0,
-      14.0,
-    ).unwrap(),
     "会话",
     10.0,
-    if sess_active { theme.header } else { theme.dim },
+    pt_in(tb_sessions_rect, hp0),
+    sess_active,
   )
-  // 工作区
-  if ws_active {
-    push_quad(tb_workspace_rect, theme.msg_user_bg)
-    push_quad(
-      @primitives.Rect::new(tb_workspace_rect.left() + 20.0, tb_workspace_rect.top() + btn_h - 2.0, 38.0, 2.0).unwrap(),
-      theme.accent,
-    )
-  } else if pt_in(tb_workspace_rect, hp0) {
-    push_quad(tb_workspace_rect, theme.msg_user_bg)
-  }
-  emit_text(
-    @primitives.Rect::new(
-      tb_workspace_rect.left(),
-      btn_y + 4.0,
-      22.0,
-      18.0,
-    ).unwrap(),
+  render_toolbar_button(
+    tb_workspace_rect,
     "▤",
     15.0,
-    if ws_active { theme.accent } else { theme.fg },
-  )
-  emit_text(
-    @primitives.Rect::new(
-      tb_workspace_rect.left(),
-      btn_y + 22.0,
-      36.0,
-      14.0,
-    ).unwrap(),
     "工作区",
     10.0,
-    if ws_active { theme.header } else { theme.dim },
+    pt_in(tb_workspace_rect, hp0),
+    ws_active,
   )
-  // 设置（与其它按钮同一排版模板：图标 16px @ y+4，文字 10px @ y+22）
-  let set_hover = pt_in(tb_settings_rect, hp0)
-  if set_hover {
-    push_quad(tb_settings_rect, theme.msg_user_bg)
-  }
-  emit_text(
-    @primitives.Rect::new(
-      tb_settings_rect.left(),
-      btn_y + 4.0,
-      22.0,
-      18.0,
-    ).unwrap(),
+  render_toolbar_button(
+    tb_settings_rect,
     "⚙",
     16.0,
-    if set_hover { theme.accent } else { theme.fg },
-  )
-  emit_text(
-    @primitives.Rect::new(
-      tb_settings_rect.left(),
-      btn_y + 22.0,
-      36.0,
-      14.0,
-    ).unwrap(),
     "设置",
     10.0,
-    if set_hover { theme.header } else { theme.dim },
+    pt_in(tb_settings_rect, hp0),
+    false,
   )
   // right side: product tag + scroll hint
   let tag_label = "MoonBit · Agent"
@@ -2472,6 +2489,7 @@ settings_nav_rects: [],
     settings_openfile_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     settings_edit_save_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     settings_edit_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    att_remove_rects: [],
     delgen_stop_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     delgen_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     settings_preset_rects: [],
@@ -2865,12 +2883,59 @@ settings_nav_rects: [],
   let (isel_a, isel_b) = desktop_input_sel_range(state)
   let sel_on = state.input_focused && isel_b > isel_a
   let measured_input = state.input.length() <= 4000
+  // 附件条占位（按钮行之下、文本行之上）：有附件时文本行整体下移一行
+  let att_row_h = if state.attachments.length() > 0 { 30.0 } else { 0.0 }
+  let att_remove_rects : Array[(Int, @primitives.Rect)] = []
+  if state.attachments.length() > 0 {
+    let mut chip_x = content_left + 12.0
+    let chip_y = input_top + 34.0
+    let chip_h = 24.0
+    for ai, apath in state.attachments {
+      let kind = desktop_att_kind(apath)
+      let label = "\{desktop_att_tag(kind)} \{desktop_att_name(apath)}"
+      let label_w = desktop_text_width(label, SMALL_SIZE).clamp(min=40.0, max=360.0)
+      let chip_w = label_w + 26.0
+      let chip_r = @primitives.Rect::new(chip_x, chip_y, chip_w, chip_h).unwrap()
+      push_quad(chip_r, theme.msg_user_bg)
+      emit_text(
+        @primitives.Rect::new(chip_x + 8.0, chip_y + 4.0, label_w + 6.0, 18.0).unwrap(),
+        label,
+        SMALL_SIZE,
+        if kind == 1 { theme.sys } else { theme.fg },
+      )
+      // ✕ 移除按钮（chip 右端）
+      let xr = @primitives.Rect::new(chip_x + chip_w - 18.0, chip_y + 4.0, 16.0, 16.0).unwrap()
+      emit_text(
+        @primitives.Rect::new(xr.left(), xr.top() + 1.0, 16.0, 16.0).unwrap(),
+        "✕",
+        10.0,
+        if pt_in(xr, hp0) { theme.danger } else { theme.dim },
+      )
+      att_remove_rects.push((ai, xr))
+      chip_x = chip_x + chip_w + 6.0
+      if chip_x > content_right - 80.0 {
+        // 超宽横向截断（后续 chip 以 +N 表示）
+        let more = state.attachments.length() - ai - 1
+        if more > 0 {
+          emit_text(
+            @primitives.Rect::new(chip_x, chip_y + 4.0, 80.0, 18.0).unwrap(),
+            "+\{more} …",
+            SMALL_SIZE,
+            theme.dim,
+          )
+        }
+        break
+      }
+    }
+    let la = ctx.layout.val
+    ctx.layout.val = { ..la, att_remove_rects }
+  }
   let mut line_start = 0
   let mut li = 0
   for line in input_lines {
     let line_rect = @primitives.Rect::new(
       content_left + 12.0,
-      input_top + 36.0 + li.to_double() * LINE_HEIGHT,
+      input_top + 36.0 + att_row_h + li.to_double() * LINE_HEIGHT,
       (input_w - 24.0).clamp(min=1.0, max=100000.0),
       LINE_HEIGHT,
     ).unwrap()
@@ -2898,7 +2963,7 @@ settings_nav_rects: [],
   }
   if state.input == "" {
     emit_text(
-      @primitives.Rect::new(content_left + 12.0, input_top + 36.0, input_w - 24.0, 24.0).unwrap(),
+      @primitives.Rect::new(content_left + 12.0, input_top + 36.0 + att_row_h, input_w - 24.0, 24.0).unwrap(),
       if state.busy { "正在生成回复…" } else { "输入消息，Enter 发送 · Shift+Enter 换行" },
       FONT_SIZE,
       theme.dim,
@@ -2915,7 +2980,7 @@ settings_nav_rects: [],
       let caret_x = content_left + 12.0 + desktop_line_prefix_width(cline, ccol, FONT_SIZE, measured_input)
       let caret_r = @primitives.Rect::new(
         caret_x,
-        input_top + 36.0 + ci.to_double() * LINE_HEIGHT + 2.0,
+        input_top + 36.0 + att_row_h + ci.to_double() * LINE_HEIGHT + 2.0,
         2.0,
         LINE_HEIGHT - 4.0,
       ).unwrap()
@@ -5014,6 +5079,8 @@ fn desktop_present(ctx : DesktopCtx) -> Unit {
       if e.code().label() == "busy" {
         ctx.dirty.val = true
       } else if ctx.poll_count.val > 0 {
+        // 每次 present 失败都记录（Bug B：黑色矩形渲染损坏的现场证据）
+        @mooncoder.log_append("present 错误: code=\{e.code().label()} poll=\{ctx.poll_count.val}")
         // 首次非 busy 失败时导出可疑字符，定位 raster UNSUPPORTED 来源
         if !ctx.err_dumped.val {
           ctx.err_dumped.val = true
@@ -5268,28 +5335,151 @@ fn desktop_switch_workdir(ctx : DesktopCtx, dir : String) -> Unit {
 }
 
 ///|
-/// 附件按钮: pick a text file and append its content to the input box.
+/// 附件类型分类：0=文本 1=图片 2=其它二进制（按扩展名）。
+fn desktop_att_kind(path : String) -> Int {
+  let lower = desktop_ascii_lower(path)
+  let cur = StringBuilder()
+  for ch in lower {
+    if ch == '.' {
+      cur.reset() // 每个点号重置：只保留最后一个点之后的部分
+    } else if ch == '\\' || ch == '/' || ch == '\n' {
+      cur.reset()
+    } else {
+      cur.write_char(ch)
+    }
+  }
+  let e = ".\{cur}"
+  if e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".gif" ||
+    e == ".bmp" || e == ".webp" || e == ".ico" {
+    return 1
+  }
+  if e == ".txt" || e == ".md" || e == ".py" || e == ".js" ||
+    e == ".ts" || e == ".json" || e == ".c" || e == ".h" ||
+    e == ".cpp" || e == ".mbt" || e == ".yaml" || e == ".yml" ||
+    e == ".toml" || e == ".html" || e == ".css" || e == ".csv" ||
+    e == ".log" || e == ".bat" || e == ".ps1" || e == ".sh" ||
+    e == ".moon_pkg" || e == ".mod" {
+    return 0
+  }
+  2
+}
+
+///|
+/// 附件 chip 前缀（BMP 内字符，emoji 不用——gpui 拒绝非 BMP）。
+fn desktop_att_tag(kind : Int) -> String {
+  match kind {
+    0 => "[T]"
+    1 => "[I]"
+    _ => "[B]"
+  }
+}
+
+///|
+/// 文件名（去目录）。
+fn desktop_att_name(path : String) -> String {
+  let mut cut = -1
+  let mut i = 0
+  for ch in path {
+    if ch == '\\' || ch == '/' {
+      cut = i
+    }
+    i += 1
+  }
+  if cut >= 0 && cut + 1 < path.length() {
+    path.substring(start=cut + 1, end=path.length())
+  } else {
+    path
+  }
+}
+
+///|
+/// 附件按钮: pick a file and record its path only（不读内容——图片/大文件
+/// 同步读取会阻塞主线程导致卡死）。发送时按类型处理。
 fn desktop_attach_file(ctx : DesktopCtx) -> Unit {
   let path = desktop_pick_file()
   if path == "" {
     return // cancelled
   }
-  let mut content = @mooncoder.js_read_file(path)
-  if content.has_prefix("ERROR") {
-    desktop_sys_msg(ctx, "无法读取附件: \{path}")
-    return
+  let st = ctx.state.val
+  let mut exists = false
+  for a in st.attachments {
+    if a == path {
+      exists = true
+    }
   }
-  if content.length() > 200000 {
-    content = @mooncoder.js_substr(content, 0, 200000) + "\n…（附件超长，已截断至 20 万字符）"
-  }
-  let added = "[附件: \{path}]\n\{content}\n"
-  ctx.state.val = {
-    ..ctx.state.val,
-    input: ctx.state.val.input + added,
-    input_caret: ctx.state.val.input.length() + added.length(),
-    input_anchor: ctx.state.val.input.length() + added.length(),
+  if !exists {
+    st.attachments.push(path)
+    ctx.state.val = { ..st }
   }
   desktop_repaint(ctx)
+}
+
+///|
+/// 移除指定下标的附件。
+fn desktop_remove_attachment(ctx : DesktopCtx, idx : Int) -> Unit {
+  let st = ctx.state.val
+  if idx < 0 || idx >= st.attachments.length() {
+    return
+  }
+  let kept : Array[String] = []
+  for i, a in st.attachments {
+    if i != idx {
+      kept.push(a)
+    }
+  }
+  ctx.state.val = { ..st, attachments: kept }
+  desktop_repaint(ctx)
+}
+
+///|
+/// 发送前把附件内容拼进 prompt：文本类读内容（100KB 截断），
+/// 图片/二进制只给路径（agent 可用工具按需处理）。
+///|
+/// 文本/二进制附件的 prompt 注入（图片走多模态直发，不在此拼路径引用——
+/// 仅留一行提示告知模型图片已随消息提供）。
+fn desktop_attachments_prompt(atts : Array[String]) -> String {
+  let sb = StringBuilder()
+  for a in atts {
+    let kind = desktop_att_kind(a)
+    let name = desktop_att_name(a)
+    if kind == 0 {
+      let mut content = @mooncoder.js_read_file(a)
+      if content.has_prefix("ERROR") {
+        content = "（读取失败）"
+      }
+      if content.length() > 100000 {
+        content = @mooncoder.js_substr(content, 0, 100000) + "\n…（截断）"
+      }
+      sb.write_string("[附件: \{name}]\n\{content}\n\n")
+    } else if kind == 1 {
+      sb.write_string("[图片: \{name} 已随消息提供（多模态）]\n\n")
+    } else {
+      sb.write_string(
+        "[二进制文件: \{a}]（二进制文件，无法直接查看内容；不要读取该文件。如需相关信息请直接询问用户）\n\n",
+      )
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// 收集图片附件路径（多模态直发；>10MB 拒绝并提示）。
+fn desktop_collect_image_paths(
+  ctx : DesktopCtx,
+  atts : Array[String],
+) -> Array[String] {
+  let out : Array[String] = []
+  for a in atts {
+    if desktop_att_kind(a) == 1 {
+      let size = @mooncoder.js_path_size(a)
+      if size > 10_000_000 {
+        desktop_sys_msg(ctx, "图片附件过大（\{size} 字节 >10MB），已跳过: \{a}")
+        continue
+      }
+      out.push(a)
+    }
+  }
+  out
 }
 
 ///|
@@ -6940,6 +7130,7 @@ async fn desktop_run_multi_agent(
   prompt : String,
   origin_alive~ : () -> Bool,
   origin_is_active~ : () -> Bool,
+  origin_stop~ : () -> Bool,
   origin_msgs : Array[ChatMsg],
   task_session_id : Int,
 ) -> Unit {
@@ -6964,6 +7155,7 @@ async fn desktop_run_multi_agent(
     config,
     prompt,
     @orchestrator.PipelineOptions::make(ctx.ui.val.auto_verify, 2),
+    should_stop=origin_stop,
     on_stage=fn(name, desc) {
       append("\n\n━━ " + name + " · " + desc + " ━━\n")
     },
@@ -7024,8 +7216,10 @@ async fn desktop_run_multi_agent(
     dangerous=ctx.ui.val.dangerous,
     confirm=async fn(name, args) {
       if ctx.session_allow.val.contains(name) {
+        @mooncoder.log_append("confirm \{name}: allowlist 命中，直接放行")
         return true
       }
+      @mooncoder.log_append("confirm \{name}: allowlist 未命中，弹窗确认")
       let decision : Ref[Int] = Ref(0)
       ctx.pending_confirm.val = Some({ name, args, decision })
       desktop_repaint(ctx)
@@ -7035,6 +7229,7 @@ async fn desktop_run_multi_agent(
       ctx.pending_confirm.val = None
       if decision.val == 2 {
         ctx.session_allow.val.set(name, true)
+        @mooncoder.log_append("confirm \{name}: 总是允许 → allowlist 已写入")
       }
       desktop_repaint(ctx)
       decision.val == 1 || decision.val == 2
@@ -7052,8 +7247,20 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
   let active_gen = st0.active_session >= 0 &&
     st0.active_session < st0.sessions.length() &&
     st0.sessions[st0.active_session].generating
-  if prompt == "" || active_gen {
+  if prompt == "" && st0.attachments.length() == 0 {
     return
+  }
+  if active_gen {
+    return
+  }
+  // 附件拼进 prompt（文本读内容 100KB 截断；图片走多模态直发；二进制只提示）
+  let att_prefix = desktop_attachments_prompt(st0.attachments)
+  let image_paths = desktop_collect_image_paths(ctx, st0.attachments)
+  @mooncoder.log_append("附件收集: 共 \{st0.attachments.length()} 个，图片 \{image_paths.length()} 个")
+  let full_prompt = if att_prefix != "" {
+    att_prefix + prompt
+  } else {
+    prompt
   }
   if desktop_handle_command(ctx, prompt) {
     ctx.state.val = { ..ctx.state.val, input: "", input_caret: 0, input_anchor: 0, scroll: 0 }
@@ -7073,9 +7280,13 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
   ctx.last_timer_sec.val = -1
   // 写入发起会话的 msgs（捕获数组引用：切走后任务继续写回原会话）
   let origin_msgs = st0.sessions[st0.active_session].msgs
-  origin_msgs.push(desktop_msg("user", prompt))
+  origin_msgs.push(desktop_msg("user", full_prompt))
   st0.sessions[st0.active_session].generating = true
   st0.sessions[st0.active_session].stop_requested = false
+  // 发送成功 → 清空附件列表
+  ctx.state.val = { ..ctx.state.val, attachments: [] }
+  // 后续任务使用含附件内容的完整 prompt
+  let prompt = full_prompt
   // title the session from its first user message
   let st = ctx.state.val
   if st.sessions[st.active_session].title == "新会话" || st.sessions[st.active_session].title == "" {
@@ -7189,7 +7400,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
         let is_small_talk = @mooncoder.looks_like_small_talk(prompt)
         let need_work = @mooncoder.needs_tool_work(prompt)
         if ctx.ui.val.multi_agent && need_work && !is_small_talk {
-          desktop_run_multi_agent(ctx, config, prompt, origin_alive~, origin_is_active~, origin_msgs, task_session_id)
+          desktop_run_multi_agent(ctx, config, prompt, origin_alive~, origin_is_active~, origin_stop=origin_stop_requested, origin_msgs, task_session_id)
         } else {
         // A live (empty) AI message is appended immediately into the ORIGIN
         // session's msgs (captured array ref) — switching away never breaks it.
@@ -7309,6 +7520,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             on_delta~,
             on_done~,
             should_stop=origin_stop_requested,
+            image_paths=image_paths,
           )
         } else if !need_work {
           // 简单问题 / 闲聊：同样不暴露工具，直接简洁回答。
@@ -7319,6 +7531,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             on_done~,
             system=@mooncoder.simple_system_prompt,
             should_stop=origin_stop_requested,
+            image_paths=image_paths,
           )
         } else {
           let on_tool = fn(name : String, args : String) {
@@ -7356,11 +7569,14 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             dangerous=ctx.ui.val.dangerous,
             should_stop=origin_stop_requested,
             on_retry=on_retry,
+            image_paths=image_paths,
             confirm=async fn(name, args) {
               // session-level "always allow" list (memory only)
               if ctx.session_allow.val.contains(name) {
+                @mooncoder.log_append("confirm \{name}: allowlist 命中，直接放行")
                 return true
               }
+              @mooncoder.log_append("confirm \{name}: allowlist 未命中，弹窗确认")
               let decision : Ref[Int] = Ref(0)
               ctx.pending_confirm.val = Some({ name, args, decision })
               desktop_repaint(ctx)
@@ -7373,6 +7589,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
               ctx.pending_confirm.val = None
               if decision.val == 2 {
                 ctx.session_allow.val.set(name, true)
+                @mooncoder.log_append("confirm \{name}: 总是允许 → allowlist 已写入")
               }
               desktop_repaint(ctx)
               decision.val == 1 || decision.val == 2
@@ -7625,25 +7842,13 @@ fn desktop_handle_pointer(
       desktop_update_cursor(ctx)
       return
     }
-    // 0. menu bar items
+    // 0. menu bar items（仅 设置 / 帮助 两项）
     let mut menu_hit = false
     for _, (mi, r) in l.menu_rects {
       if !menu_hit && pt_in(r, position) {
         match mi {
-          0 => desktop_new_session(ctx)
-          1 => {
-            ctx.sidebar_open.val = !ctx.sidebar_open.val
-            ctx.state.val = { ..ctx.state.val, sidebar_search_focus: false }
-          }
-          2 => {
-            let opening = !ctx.workspace_open.val
-            ctx.workspace_open.val = opening
-            if opening {
-              desktop_refresh_workspace(ctx)
-            }
-          }
-          3 => desktop_open_settings(ctx)
-          4 => desktop_open_help(ctx)
+          0 => desktop_open_help(ctx)
+          1 => desktop_open_settings(ctx)
           _ => ()
         }
         menu_hit = true
@@ -7915,6 +8120,14 @@ fn desktop_handle_pointer(
       ctx.dirty.val = true
       desktop_update_cursor(ctx)
       return
+    }
+    // 3a-0. 附件 chip ✕ 移除
+    for _, (ai, r) in l.att_remove_rects {
+      if pt_in(r, position) {
+        desktop_remove_attachment(ctx, ai)
+        desktop_update_cursor(ctx)
+        return
+      }
     }
     // 3b. sidebar session items (✕ delete zones checked first)
     if ctx.sidebar_open.val {
@@ -8558,6 +8771,7 @@ async fn main {
         sel_off_b: 0,
         sidebar_query: "",
         sidebar_search_focus: false,
+        attachments: [],
       },
     ),
     dirty: Ref(true),

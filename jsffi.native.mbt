@@ -1,4 +1,4 @@
-﻿// libc / Win32 FFI bindings (native backend).
+// libc / Win32 FFI bindings (native backend).
 
 // ---- low-level libc / Win32 ----
 
@@ -48,6 +48,29 @@ extern "C" fn c_delete_file_w(path : FixedArray[Byte]) -> Int = "DeleteFileW"
 
 #borrow(path, mode)
 extern "C" fn c_wfopen(path : FixedArray[Byte], mode : FixedArray[Byte]) -> Int64 = "_wfopen"
+
+#borrow(path)
+extern "C" fn c_set_current_directory_w(path : FixedArray[Byte]) -> Int = "SetCurrentDirectoryW"
+
+///|
+/// 二进制读取整个文件（供图片附件 base64 编码用）。失败返回 None。
+pub fn js_read_file_bytes(path : String) -> Bytes? {
+  let f = c_wfopen(utf8_path_to_wide(path), utf16_cstr("rb"))
+  if f == 0L {
+    return None
+  }
+  let _ = c_fseek(f, 0L, 2) // SEEK_END
+  let size = c_ftell(f)
+  let _ = c_fseek(f, 0L, 0) // SEEK_SET
+  if size <= 0L {
+    let _ = c_fclose(f)
+    return Some(Bytes::new(0))
+  }
+  let buf : FixedArray[Byte] = FixedArray::make(size.to_int(), b'\x00')
+  let _ = c_fread(buf, 1, size.to_int(), f)
+  let _ = c_fclose(f)
+  Some(Bytes::from_fixedarray(buf))
+}
 
 #borrow(src, dst)
 extern "C" fn c_move_file_ex_w(src : FixedArray[Byte], dst : FixedArray[Byte], flags : Int) -> Int = "MoveFileExW"
@@ -475,13 +498,13 @@ pub fn js_list_dir(path : String) -> String {
 }
 
 pub fn js_run_command(cmd : String) -> String {
+  // 工作目录用 SetCurrentDirectoryW（宽字符）设置——避免 cmd /d "中文路径"
+  // 引号嵌套/双反斜杠解析问题；命令行不再拼接 cd 前缀。
   let cwd = g_tool_cwd_cell.val
-  let prefix = if cwd == "" {
-    ""
-  } else {
-    "cd /d \"" + cwd + "\" >nul & "
+  if cwd != "" {
+    let _ = c_set_current_directory_w(utf8_path_to_wide(cwd))
   }
-  run_capture("cmd /c chcp 65001 >nul & " + prefix + cmd)
+  run_capture("cmd /c chcp 65001 >nul & " + cmd)
 }
 
 pub fn js_http_post(url : String, body : String, api_key : String) -> String {

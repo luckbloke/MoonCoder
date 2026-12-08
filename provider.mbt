@@ -90,6 +90,7 @@ pub async fn native_http_post_stream(
   let mut saw_reasoning = false
   let mut saw_content = false
   let mut timed_out = false
+  let mut idle_ms = 0
   let mut stop_hit = false
   while !done {
     if should_stop() {
@@ -97,19 +98,25 @@ pub async fn native_http_post_stream(
       log_append("stream 收到停止请求，保留已收内容")
       break
     }
-    // hardening: never block forever waiting for an SSE line (60s cap)
-    let line = match @async.with_timeout_opt(60000, async fn() {
+    // hardening: 60s 无数据视为超时；但把大超时拆成 500ms 短超时轮询，
+    // 停止请求（should_stop）可即时中断阻塞中的读（Bug A：点停止最长等 60s）
+    let line = match @async.with_timeout_opt(500, async fn() {
       try conn.text.read_line() catch {
         _ => None // transport error → treated like server close below
       }
     }) {
       Some(l) => l
       None => {
-        timed_out = true
-        log_append("stream read_line 超时(60s)，共 \{line_count} 行")
-        break
+        idle_ms = idle_ms + 500
+        if idle_ms >= 60000 {
+          timed_out = true
+          log_append("stream read_line 超时(60s)，共 \{line_count} 行")
+          break
+        }
+        continue // 继续轮询（未超 60s 累计空闲）
       }
     }
+    idle_ms = 0 // 收到数据即重置空闲计时
     match line {
       Some(l) => {
         line_count = line_count + 1

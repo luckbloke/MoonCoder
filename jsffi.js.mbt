@@ -21,6 +21,19 @@ extern "js" fn js_write_file(path : String, content : String) -> Unit =
 extern "js" fn js_path_exists(path : String) -> Bool =
   #|((path) => globalThis.process.getBuiltinModule("fs").existsSync(path))
 
+/// Read a whole file as raw bytes (Node fs; for image attachment base64).
+pub fn js_read_file_bytes(path : String) -> Bytes? {
+  try {
+    let b = extern_read_file_bytes(path)
+    Some(b)
+  } catch {
+    _ => None
+  }
+}
+
+extern "js" fn extern_read_file_bytes(path : String) -> Bytes =
+  #|((path) => globalThis.process.getBuiltinModule("fs").readFileSync(path))
+
 /// List directory entries as newline-separated names.
 extern "js" fn js_list_dir(path : String) -> String =
   #|((path) => globalThis.process.getBuiltinModule("fs").readdirSync(path).join("\n"))

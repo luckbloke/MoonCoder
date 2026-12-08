@@ -69,4 +69,6 @@ async fn main {
   println("[3] 降级请求 tools=\{has_tools}（应 false） tool角色=\{has_tool_role}（应 false） tool_calls=\{has_tool_calls}（应 false）")
   println("[3b] 扁平化助手文本=\{flat_note}（应 true） 结果并入user=\{flat_result}（应 true）")
   println("[样例] \{@mooncoder.js_substr(body2, 0, 400)}")
+  @mooncoder.multimodal_selftest("D:\\mooncoder\\temp\\test-photo.png")
 }
+

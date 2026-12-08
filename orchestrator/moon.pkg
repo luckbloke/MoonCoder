@@ -1,0 +1,6 @@
+import {
+  "mooncoder" @mooncoder,
+  "mooncoder/verify" @verify,
+}
+
+supported_targets = "native"

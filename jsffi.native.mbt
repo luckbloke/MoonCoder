@@ -1,6 +1,6 @@
-// libc FFI bindings (native backend).
+﻿// libc / Win32 FFI bindings (native backend).
 
-// ---- low-level libc ----
+// ---- low-level libc / Win32 ----
 
 #borrow(path, mode)
 extern "C" fn c_fopen(path : Bytes, mode : Bytes) -> Int64 = "fopen"
@@ -40,7 +40,18 @@ extern "C" fn c_wcslen(p : Int64) -> Int = "wcslen"
 #borrow(path)
 extern "C" fn c_get_file_attributes(path : Bytes) -> Int = "GetFileAttributesA"
 
-#borrow(src)
+#borrow(path)
+extern "C" fn c_get_file_attributes_w(path : FixedArray[Byte]) -> Int = "GetFileAttributesW"
+
+#borrow(path)
+extern "C" fn c_delete_file_w(path : FixedArray[Byte]) -> Int = "DeleteFileW"
+
+#borrow(path, mode)
+extern "C" fn c_wfopen(path : FixedArray[Byte], mode : FixedArray[Byte]) -> Int64 = "_wfopen"
+
+#borrow(src, dst)
+extern "C" fn c_move_file_ex_w(src : FixedArray[Byte], dst : FixedArray[Byte], flags : Int) -> Int = "MoveFileExW"
+
 #borrow(src, dst)
 extern "C" fn c_mb_to_wide(
   codepage : Int,
@@ -61,7 +72,51 @@ extern "C" fn c_fflush(f : Int64) -> Int = "fflush"
 #borrow(buf)
 extern "C" fn c_get_temp_path_a(n : Int, buf : FixedArray[Byte]) -> Int = "GetTempPathA"
 
+#borrow(buf)
+extern "C" fn c_get_current_directory_a(n : Int, buf : FixedArray[Byte]) -> Int = "GetCurrentDirectoryA"
+
+// ---- directory enumeration (FindFirstFileW, no cmd subprocess) ----
+
+#borrow(pattern, data)
+extern "C" fn c_find_first_file_w(pattern : FixedArray[Byte], data : FixedArray[Byte]) -> Int64 = "FindFirstFileW"
+
+#borrow(data)
+extern "C" fn c_find_next_file_w(h : Int64, data : FixedArray[Byte]) -> Int = "FindNextFileW"
+
+extern "C" fn c_find_close(h : Int64) -> Int = "FindClose"
+
 extern "C" fn c_get_current_process_id() -> Int = "GetCurrentProcessId"
+
+extern "C" fn c_get_tick_count64() -> Int64 = "GetTickCount64"
+
+// CreateProcessW：GUI 进程里替代 system()，CREATE_NO_WINDOW 不闪黑控制台窗
+#borrow(cmdline, si, pi)
+extern "C" fn c_create_process_w(
+  app : Int64,
+  cmdline : FixedArray[Byte],
+  proc_attrs : Int64,
+  thread_attrs : Int64,
+  inherit_handles : Int,
+  creation_flags : Int,
+  env_block : Int64,
+  curdir : Int64,
+  si : FixedArray[Byte],
+  pi : FixedArray[Byte],
+) -> Int = "CreateProcessW"
+
+extern "C" fn c_wait_for_single_object(handle : Int64, ms : Int) -> Int = "WaitForSingleObject"
+
+extern "C" fn c_close_handle(h : Int64) -> Int = "CloseHandle"
+
+#borrow(hwnd, op, file, params)
+extern "C" fn c_shell_execute_w(
+  hwnd : Int64,
+  op : FixedArray[Byte],
+  file : FixedArray[Byte],
+  params : FixedArray[Byte],
+  dir : Int64,
+  show : Int,
+) -> Int64 = "ShellExecuteW"
 
 /// Unbuffered stdout write (streaming output).
 pub fn print_str(s : String) -> Unit {
@@ -89,6 +144,45 @@ fn bytes_from_prefix(buf : FixedArray[Byte], n : Int) -> Bytes {
   Bytes::from_array(out)
 }
 
+/// Decode a NUL-padded byte buffer (Win32 API out buffers) up to the first NUL.
+fn bytes_to_string_stop(buf : FixedArray[Byte]) -> String {
+  let mut n = 0
+  while n < buf.length() && buf[n].to_int() != 0 {
+    n += 1
+  }
+  bytes_to_string(bytes_from_prefix(buf, n))
+}
+
+fn u16_at(buf : FixedArray[Byte], off : Int) -> Int {
+  buf[off].to_int() | (buf[off + 1].to_int() << 8)
+}
+
+/// Decode a NUL-terminated UTF-16LE buffer starting at `off` (surrogate pairs
+/// merged into real code points).
+fn utf16_at(buf : FixedArray[Byte], off : Int, max_chars : Int) -> String {
+  let mut n = 0
+  while n < max_chars && u16_at(buf, off + n * 2) != 0 {
+    n += 1
+  }
+  let sb = StringBuilder()
+  let mut i = 0
+  while i < n {
+    let code = u16_at(buf, off + i * 2)
+    if code >= 0xD800 && code <= 0xDBFF && i + 1 < n {
+      let code2 = u16_at(buf, off + (i + 1) * 2)
+      if code2 >= 0xDC00 && code2 <= 0xDFFF {
+        let cp = 0x10000 + ((code - 0xD800) << 10) + (code2 - 0xDC00)
+        sb.write_char(cp.unsafe_to_char())
+        i += 2
+        continue
+      }
+    }
+    sb.write_char(code.unsafe_to_char())
+    i += 1
+  }
+  sb.to_string()
+}
+
 fn bytes_to_string(b : Bytes) -> String {
   try @utf8.decode(b.exact_view()) catch {
     _ => ""
@@ -96,7 +190,7 @@ fn bytes_to_string(b : Bytes) -> String {
 }
 
 fn read_whole_file(path : String) -> String? {
-  let f = c_fopen(cstr(path), cstr("rb"))
+  let f = c_wfopen(utf8_path_to_wide(path), utf16_cstr("rb"))
   if f == 0L {
     return None
   }
@@ -110,18 +204,64 @@ fn read_whole_file(path : String) -> String? {
   let buf : FixedArray[Byte] = FixedArray::make(size.to_int() + 1, b'\x00')
   let _ = c_fread(buf, 1, size.to_int(), f)
   let _ = c_fclose(f)
-  Some(bytes_to_string(bytes_from_prefix(buf, size.to_int())))
+  let b = bytes_from_prefix(buf, size.to_int())
+  let s = bytes_to_string(b)
+  // 严格 UTF-8 解码失败（返回空）时回退 GBK(CP936)：兼容旧版在中文 Windows
+  // 上写出的配置文件与命令输出，避免自定义模型等设置被静默丢弃。
+  if s == "" && b.length() > 0 {
+    Some(gbk_decode(b))
+  } else {
+    Some(s)
+  }
+}
+
+/// UTF-8 字符串转 UTF-16LE（双零终止）宽字符缓冲，供 CreateProcessW 等 W API 使用。
+fn utf16_cstr(s : String) -> FixedArray[Byte] {
+  let b = @utf8.encode(s)
+  let src = b.to_fixedarray()
+  let wlen = c_mb_to_wide(65001, 0, src, src.length(), probe_buf, 0)
+  let wide : FixedArray[Byte] = FixedArray::make(wlen * 2 + 2, b'\x00')
+  let _ = c_mb_to_wide(65001, 0, src, src.length(), wide, wlen * 2)
+  wide
+}
+
+/// 隐藏窗口执行命令并等待完成（替代 system()，不闪黑控制台窗）。
+/// 命令经 cmd /c 执行，输出重定向由调用方写入命令行。
+fn run_process_hidden(cmdline : String) -> Unit {
+  let cmd_w = utf16_cstr(cmdline)
+  // STARTUPINFOW x64 = 104 字节；cb=104、dwFlags=STARTF_USESHOWWINDOW(1)、wShowWindow=SW_HIDE(0)
+  let si : FixedArray[Byte] = FixedArray::make(104, b'\x00')
+  si[0] = b'\x68' // cb = 104
+  si[1] = b'\x00'
+  si[2] = b'\x00'
+  si[3] = b'\x00'
+  si[44] = b'\x01' // dwFlags = STARTF_USESHOWWINDOW
+  // wShowWindow 在偏移 48（WORD），已为 0 = SW_HIDE
+  let pi : FixedArray[Byte] = FixedArray::make(24, b'\x00')
+  let ok = c_create_process_w(
+    0L, cmd_w, 0L, 0L, 0, 0x08000000, 0L, 0L, si, pi,
+  )
+  if ok != 0 {
+    let hprocess = pi[0].to_int().to_int64().lor(pi[1].to_int().to_int64().lsl(8)).lor(pi[2].to_int().to_int64().lsl(16)).lor(pi[3].to_int().to_int64().lsl(24))
+    let hthread = pi[8].to_int().to_int64().lor(pi[9].to_int().to_int64().lsl(8)).lor(pi[10].to_int().to_int64().lsl(16)).lor(pi[11].to_int().to_int64().lsl(24))
+    let _ = c_wait_for_single_object(hprocess, 0xFFFFFFFF)
+    let _ = c_close_handle(hthread)
+    let _ = c_close_handle(hprocess)
+  }
 }
 
 fn run_capture(cmd : String) -> String {
-  let tmp = "mooncoder-tmp-output.txt"
-  let cmdline = cmd + " > " + tmp + " 2>&1"
-  let _ = c_system(cstr(cmdline))
+  let tmpbuf : FixedArray[Byte] = FixedArray::make(260, b'\x00')
+  let _ = c_get_temp_path_a(260, tmpbuf)
+  let tmpdir = bytes_to_string_stop(tmpbuf)
+  let tmp = tmpdir + "mooncoder-tmp-output.txt"
+  let cmdline = "cmd /c chcp 65001 >nul & " + cmd + " > \"" + tmp + "\" 2>&1"
+  run_process_hidden(cmdline)
   let out = match read_whole_file(tmp) {
     Some(s) => s
     None => ""
   }
-  let _ = c_remove(cstr(tmp))
+  let _ = c_delete_file_w(utf8_path_to_wide(tmp))
   out
 }
 
@@ -176,11 +316,26 @@ pub fn physical_argv() -> FixedArray[String] {
   let raw : FixedArray[Byte] = FixedArray::make(nchars * 2, b'\x00')
   let _ = c_memcpy(raw, p, nchars * 2)
   let line = StringBuilder()
-  for i in 0..<nchars {
+  // UTF-16 码元 → 字符：代理对（高 surrogate + 低 surrogate）合并为真实
+  // 码点，非 BMP 字符（emoji 等）不再拆成乱码。
+  let mut i = 0
+  while i < nchars {
     let lo = raw[i * 2].to_int()
     let hi = raw[i * 2 + 1].to_int()
     let code = lo | (hi << 8)
+    if code >= 0xD800 && code <= 0xDBFF && i + 1 < nchars {
+      let lo2 = raw[(i + 1) * 2].to_int()
+      let hi2 = raw[(i + 1) * 2 + 1].to_int()
+      let code2 = lo2 | (hi2 << 8)
+      if code2 >= 0xDC00 && code2 <= 0xDFFF {
+        let cp = 0x10000 + ((code - 0xD800) << 10) + (code2 - 0xDC00)
+        line.write_char(cp.unsafe_to_char())
+        i += 2
+        continue
+      }
+    }
     line.write_char(code.unsafe_to_char())
+    i += 1
   }
   let args = split_command_line(line.to_string())
   let out : FixedArray[String] = FixedArray::make(args.length(), "")
@@ -188,6 +343,17 @@ pub fn physical_argv() -> FixedArray[String] {
     out[i] = a
   }
   out
+}
+
+/// Current process working directory (diagnostics / plugin discovery base).
+pub fn js_get_cwd() -> String {
+  let buf : FixedArray[Byte] = FixedArray::make(1024, b'\x00')
+  let n = c_get_current_directory_a(1024, buf)
+  if n <= 0 {
+    ""
+  } else {
+    bytes_to_string(bytes_from_prefix(buf, n))
+  }
 }
 
 pub fn js_env_get(name : String) -> String {
@@ -231,31 +397,81 @@ pub fn resolve_api_key() -> Option[String] {
 pub fn js_read_file(path : String) -> String {
   match read_whole_file(path) {
     Some(s) => s
-    None => "ERROR: 鏃犳硶璇诲彇鏂囦欢: " + path
+    None => "ERROR: 无法读取文件: " + path
   }
 }
 
 pub fn js_write_file(path : String, content : String) -> Unit {
-  let f = c_fopen(cstr(path), cstr("wb"))
+  let f = c_wfopen(utf8_path_to_wide(path), utf16_cstr("wb"))
   if f == 0L {
+    log_append("js_write_file 打开失败: " + path)
     return
   }
   let data = @utf8.encode(content)
   let buf = data.to_fixedarray()
+  let mut ok = data.length() == 0
   if data.length() > 0 {
-    let _ = c_fwrite(buf, 1, data.length(), f)
+    let written = c_fwrite(buf, 1, data.length(), f)
+    ok = written == data.length()
   }
   let _ = c_fclose(f)
+  if !ok {
+    log_append("js_write_file 写入失败: " + path)
+  }
+}
+
+///|
+/// 原子写：先写同目录 tmp 文件，再 MoveFileExW(REPLACE_EXISTING) 覆盖目标。
+/// 写中途崩溃只会损坏 tmp，不会破坏目标文件（sessions.json 等）。
+pub fn js_write_file_atomic(path : String, content : String) -> Unit {
+  js_write_file(path + ".tmp", content)
+  let src_w = utf8_path_to_wide(path + ".tmp")
+  let dst_w = utf8_path_to_wide(path)
+  // MOVEFILE_REPLACE_EXISTING = 1
+  let moved = c_move_file_ex_w(src_w, dst_w, 1)
+  if moved == 0 {
+    // rename 失败（极少见）：回退直接覆盖写
+    log_append("atomic rename 失败，回退覆盖写: " + path)
+    js_write_file(path, content)
+  }
 }
 
 pub fn js_path_exists(path : String) -> Bool {
   // fopen cannot open directories on Windows; use GetFileAttributesA instead
-  c_get_file_attributes(cstr(path)) != -1
+  c_get_file_attributes_w(utf8_path_to_wide(path)) != -1
 }
 
 pub fn js_list_dir(path : String) -> String {
-  let quoted = "\"" + path + "\""
-  run_capture("cmd /c chcp 65001 >nul & dir /b " + quoted)
+  // Native FindFirstFileW enumeration: deterministic, instant, no cmd window.
+  let pattern = if path.has_suffix("\\") || path.has_suffix("/") {
+    path + "*"
+  } else {
+    path + "\\*"
+  }
+  let wpattern = utf16_cstr(pattern)
+  // WIN32_FIND_DATAW (x64): cFileName WCHAR[260] at offset 44; total 592 bytes.
+  let data : FixedArray[Byte] = FixedArray::make(592, b'\x00')
+  let h = c_find_first_file_w(wpattern, data)
+  if h == -1L {
+    return "ERROR: 目录不存在或无法读取: " + path
+  }
+  let sb = StringBuilder()
+  let mut first = true
+  while true {
+    let name = utf16_at(data, 44, 260)
+    if name != "" && name != "." && name != ".." {
+      if !first {
+        sb.write_string("\n")
+      }
+      sb.write_string(name)
+      first = false
+    }
+    if c_find_next_file_w(h, data) == 0 {
+      break
+    }
+  }
+  let _ = c_find_close(h)
+  sb.to_string()
 }
 
 pub fn js_run_command(cmd : String) -> String {
@@ -272,13 +488,19 @@ pub fn js_http_post(url : String, body : String, api_key : String) -> String {
   // body 经系统 %TEMP% 下的临时文件传给 curl（避免命令行长度/引号问题）
   let tmpbuf : FixedArray[Byte] = FixedArray::make(260, b'\x00')
   let _ = c_get_temp_path_a(260, tmpbuf)
-  let tmpdir = bytes_to_string(bytes_from_prefix(tmpbuf, 260))
+  let tmpdir = bytes_to_string_stop(tmpbuf)
   let body_file = tmpdir + "mooncoder-body.json"
   js_write_file(body_file, body)
+  // 允许空 token：api_key 为空时不发 Authorization 头（如 kilo 免费模型）
+  let auth = if api_key == "" {
+    ""
+  } else {
+    "-H \"Authorization: Bearer " + api_key + "\" "
+  }
   run_capture(
-    "curl -sS --max-time 300 -X POST -H \"Content-Type: application/json\" -H \"Authorization: Bearer " +
-    api_key +
-    "\" --data-binary @\"" +
+    "curl -sS --max-time 300 -X POST -H \"Content-Type: application/json\" " +
+    auth +
+    "--data-binary @\"" +
     body_file +
     "\" " +
     url,
@@ -309,19 +531,23 @@ pub fn read_line_trim() -> String {
 }
 
 pub fn js_substr(s : String, start : Int, len : Int) -> String {
-  s.substring(start=start, end=start + len)
+  // Clamp like JS String.prototype.substr: never let a bad index / length hit
+  // String::substring, whose guard! failure aborts the process (0xc0000409).
+  // Indices are UTF-16 code units, matching String::length().
+  let n = s.length()
+  if len <= 0 || n == 0 {
+    return ""
+  }
+  let st = start.clamp(min=0, max=n)
+  let en = (st + len).clamp(min=st, max=n)
+  s.substring(start=st, end=en)
 }
 
-///|
-extern "C" fn c_get_tick_count64() -> Int64 = "GetTickCount64"
-
-///|
 /// Monotonic wall-clock milliseconds (desktop busy timer).
 pub fn js_now_ms() -> Double {
   c_get_tick_count64().to_double()
 }
 
-///|
 /// Public wrapper around the directory listing (desktop workspace panel).
 pub fn list_dir_public(path : String) -> String {
   js_list_dir(path)
@@ -329,7 +555,6 @@ pub fn list_dir_public(path : String) -> String {
 
 // ---- debug file log + tool working directory ----
 
-///|
 /// Set the working directory used by js_run_command / execute_tool (desktop
 /// workspace switching). Purely advisory for the sync path: it prefixes a
 /// `cd /d` to the command line.
@@ -337,27 +562,23 @@ pub fn set_tool_cwd(dir : String) -> Unit {
   g_tool_cwd_cell.val = dir
 }
 
-///|
 let g_tool_cwd_cell : Ref[String] = Ref("")
 
-///|
 pub fn tool_cwd() -> String {
   g_tool_cwd_cell.val
 }
 
-///|
-/// Append one line to the desktop debug log (best-effort, never raises).
-/// Debug log: enabled only when MOONCODER_DEBUG is set; capped at 2 MB with
-/// simple rotation. Never logs request/response bodies.
+/// Debug file log: enabled only when MOONCODER_DEBUG is set; capped at 2 MB
+/// with simple rotation. Never logs request/response bodies.
 pub fn log_append(line : String) -> Unit {
   if js_env_get("MOONCODER_DEBUG") == "" {
     return
   }
   let path = "D:\\mooncoder\\temp\\desktop-dbg.log"
   if js_path_exists(path) && js_path_size(path) > 2000000 {
-    let _ = c_remove(cstr(path))
+    let _ = c_delete_file_w(utf8_path_to_wide(path))
   }
-  let f = c_fopen(cstr(path), cstr("ab"))
+  let f = c_wfopen(utf8_path_to_wide(path), utf16_cstr("ab"))
   if f == 0L {
     return
   }
@@ -371,7 +592,7 @@ pub fn log_append(line : String) -> Unit {
 }
 
 pub fn js_path_size(path : String) -> Int {
-  let f = c_fopen(cstr(path), cstr("rb"))
+  let f = c_wfopen(utf8_path_to_wide(path), utf16_cstr("rb"))
   if f == 0L {
     return -1
   }
@@ -379,4 +600,49 @@ pub fn js_path_size(path : String) -> Int {
   let size = c_ftell(f).to_int()
   let _ = c_fclose(f)
   size
+}
+
+// ---- shell open (帮助弹窗「打开配置文件」) ----
+
+let probe_buf : FixedArray[Byte] = FixedArray::make(2, b'\x00')
+
+/// UTF-8 路径转 UTF-16LE 宽字符（双零终止），供 W 系列 API 使用。
+/// MultiByteToWideChar 失败（wlen<=0）时返回仅含双零终止的空串并记日志。
+fn utf8_path_to_wide(s : String) -> FixedArray[Byte] {
+  let b = @utf8.encode(s)
+  let src = b.to_fixedarray()
+  let empty = FixedArray::make(2, b'\x00')
+  let wlen = c_mb_to_wide(65001, 0, src, src.length(), probe_buf, 0)
+  if wlen <= 0 {
+    log_append("utf8_path_to_wide 转换失败 wlen=\{wlen}: " + s)
+    return empty
+  }
+  let wide : FixedArray[Byte] = FixedArray::make(wlen * 2 + 2, b'\x00')
+  let written = c_mb_to_wide(65001, 0, src, src.length(), wide, wlen * 2)
+  if written <= 0 {
+    log_append("utf8_path_to_wide 二次转换失败: " + s)
+    return empty
+  }
+  wide
+}
+
+/// 打开一个路径（"打开配置文件"按钮）。
+/// ShellExecuteW 参数全部为 UTF-16 宽字符（verb/file/params 都经
+/// MultiByteToWideChar 65001 转换，含双零终止），无 ANSI 乱码、无 cmd
+/// 字符串拼接（无注入面）。失败时改用系统文件关联直接打开该文件。
+pub fn js_shell_open(path : String) -> Unit {
+  log_append("shell_open 进入: " + path)
+  let op_w = utf8_path_to_wide("open")
+  let file_w = utf8_path_to_wide("notepad.exe")
+  let wide = utf8_path_to_wide(path)
+  let zero_params : FixedArray[Byte] = FixedArray::make(2, b'\x00')
+  let result = c_shell_execute_w(0L, op_w, file_w, wide, 0L, 1)
+  log_append("shell_open ShellExecuteW 返回 " + result.to_int().to_string())
+  if result.to_int() <= 32 {
+    // 回退：不用 cmd 拼接（注入面），改为系统关联直接打开目标文件
+    log_append("shell_open 回退系统关联打开")
+    let result2 = c_shell_execute_w(0L, op_w, wide, zero_params, 0L, 1)
+    log_append("shell_open 关联打开返回 " + result2.to_int().to_string())
+  }
+  log_append("shell_open 完成")
 }

@@ -18,7 +18,7 @@ pub fn Tool::make(
 }
 
 pub fn builtin_tools() -> Array[Tool] {
-  [
+  let tools : Array[Tool] = [
     Tool::make(
       "read_file",
       "读取一个文本文件的内容。参数: path (string)",
@@ -45,6 +45,11 @@ pub fn builtin_tools() -> Array[Tool] {
       "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}",
     ),
   ]
+  // 用户插件注入的额外工具（来自 plugin/ 子包发现后的 runtime 注册）
+  for d in plugin_tool_defs() {
+    tools.push(Tool::make(d.name, d.description, d.parameters_schema))
+  }
+  tools
 }
 
 /// JSON `tools` array sent to the API.
@@ -76,7 +81,16 @@ pub fn ToolCall::make(id : String, name : String, arguments : String) -> ToolCal
 }
 
 /// Execute a tool call, returning the textual result (sync libc path, CLI).
+/// Plugin tools are dispatched first; unknown names fall through to builtins.
 pub fn execute_tool(call : ToolCall) -> String {
+  match find_plugin_tool(call.name) {
+    Some(def) => execute_plugin_tool(def, call.arguments)
+    None => execute_builtin_tool(call)
+  }
+}
+
+///|
+fn execute_builtin_tool(call : ToolCall) -> String {
   let args = parse_args(call.arguments)
   match call.name {
     "read_file" =>
@@ -154,6 +168,10 @@ pub async fn execute_tool_async(
       log_append("tool \{call.name} 被用户拒绝")
       return "ERROR: 用户拒绝了该操作（权限不足）"
     }
+  }
+  match find_plugin_tool(call.name) {
+    Some(def) => return async_execute_plugin_tool(def, call.arguments)
+    None => ()
   }
   let args = parse_args(call.arguments)
   match call.name {

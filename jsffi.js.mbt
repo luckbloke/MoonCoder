@@ -115,6 +115,16 @@ pub fn tool_cwd() -> String {
 }
 
 ///|
+pub fn js_get_cwd() -> String {
+  ""
+}
+
+///|
+pub fn js_shell_open(path : String) -> Unit {
+  let _ = js_run_command("start \"\" \"" + path + "\"")
+}
+
+///|
 pub fn log_append(line : String) -> Unit {
   let stamped = "[\{js_now_ms().to_int()}] \{line}\n"
   let old = js_read_file("D:\\mooncoder\\temp\\desktop-dbg.log")

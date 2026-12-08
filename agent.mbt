@@ -4,7 +4,151 @@ let system_prompt : String =
   #|你是 mooncoder，一个运行在用户 Windows 机器上的编码 agent。
   #|环境事实：操作系统是 Windows，shell 是 cmd.exe（用 dir 而非 ls/pwd，路径用反斜杠）；输出编码已自动处理。
   #|你可以调用工具读取、写入文件，列目录，检查路径和执行命令。谨慎执行破坏性命令；回答使用用户的语言。
+  #|先判断任务复杂度：简单问题直接用常识简洁回答，不要为了“获取上下文”而调用工具；
+  #|只有复杂任务，或确实需要本机文件事实时，才使用工具并分步执行。
   #|优先用工具获取事实而不是猜测；如果某个命令失败，换用 Windows 语法重试，不要反复尝试 Unix 命令。
+
+/// 轻量对话系统提示：用于问候 / 致谢 / 闲聊等无需工具或规划的场景。
+/// 关键约束是「不要调用任何工具」——避免模型对一句「你好」也去遍历代码库。
+pub let chat_system_prompt : String =
+  #|你是 mooncoder，一个运行在用户 Windows 机器上的编码助手。
+  #|当前用户只是在问候、致谢或闲聊，不需要查看文件、运行命令或修改任何代码。
+  #|请直接用用户的语言友好、简短地回应（一两句话即可）。
+  #|绝对不要调用任何工具，也不要输出执行计划、步骤分析或代码改动建议。
+
+/// 判断输入是否只是问候 / 致谢 / 闲聊：去掉标点与空白、转小写后，
+/// 与固定词表精确匹配。真实请求（哪怕以「你好」开头）不会命中。
+pub fn looks_like_small_talk(prompt : String) -> Bool {
+  let norm = normalize_small_talk(prompt)
+  // 过长的输入不可能是单纯问候；上限防止偶然拼成词表项。
+  if norm == "" || norm.length() > 16 {
+    return false
+  }
+  for t in small_talk_tokens() {
+    if norm == t {
+      return true
+    }
+  }
+  false
+}
+
+/// 仅保留 ASCII 字母/数字与 CJK 汉字，并把 ASCII 大写转小写。
+fn normalize_small_talk(s : String) -> String {
+  let sb = StringBuilder()
+  for ch in s {
+    let code = ch.to_int()
+    if code >= 0x30 && code <= 0x39 {
+      sb.write_char(ch)
+    } else if code >= 0x41 && code <= 0x5A {
+      sb.write_char((code + 32).unsafe_to_char())
+    } else if code >= 0x61 && code <= 0x7A {
+      sb.write_char(ch)
+    } else if code >= 0x4E00 && code <= 0x9FFF {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+fn small_talk_tokens() -> Array[String] {
+  [
+    // 问候
+    "你好", "您好", "你们好", "嗨", "哈喽", "哈啰", "你们在吗", "在吗", "在么",
+    "早", "早安", "早上好", "上午好", "中午好", "下午好", "晚上好", "晚安",
+    // 英文问候
+    "hi", "hello", "hey", "yo", "hiya",
+    // 致谢
+    "谢谢", "谢谢你", "谢谢您", "多谢", "感谢", "谢了", "辛苦了", "辛苦",
+    "thanks", "thankyou", "thx", "ty",
+    // 应答
+    "ok", "okay", "好的", "好吧", "好", "行", "嗯", "嗯嗯", "哦", "收到",
+    "明白", "了解", "知道了",
+    // 告别
+    "再见", "拜拜", "回见", "bye", "byebye", "goodbye", "seeyou", "cya",
+    // 自我介绍类
+    "你是谁", "你叫什么", "你叫什么名字", "介绍一下你自己", "自我介绍",
+  ]
+}
+
+/// 简单问答系统提示：用于「简单问题 / 闲聊」，不涉及仓库操作。
+/// 要求模型先理解意图、直接简洁回答，绝不为了凑上下文去探索代码库。
+pub let simple_system_prompt : String =
+  #|你是 mooncoder，一个运行在用户 Windows 机器上的编码助手。
+  #|先理解用户到底在问什么：如果这是一个简单问题或闲聊，请直接、简洁地回答，
+  #|不要调用任何工具，不要输出执行计划，也不要进行冗长的推理或步骤分析。
+  #|只有在问题确实必须查看本机具体文件才能回答时，才说明需要哪个文件或路径。
+
+/// 判断输入是否包含「需要对仓库/本机执行操作」的信号。
+/// 用于区分：简单问题（直接回答）vs 复杂任务（才走工具与多 Agent 拆解规划）。
+pub fn needs_tool_work(prompt : String) -> Bool {
+  let p = prompt.trim().to_owned()
+  if p == "" {
+    return false
+  }
+  // 很长的描述更可能是复杂任务。
+  if p.length() > 160 {
+    return true
+  }
+  let lower = ascii_lower(p)
+  // 路径 / 文件名 / 扩展名线索。
+  for marker in [
+    "\\", ".mbt", ".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java", ".c",
+    ".cpp", ".h", ".json", ".md", ".txt", ".exe", ".ps1", ".sh", ".cmd", ".html",
+    ".css", ".yaml", ".yml", ".toml",
+  ] {
+    if lower.contains(marker) {
+      return true
+    }
+  }
+  // 明确的仓库上下文名词：意味着要看或改本地内容。
+  for kw in [
+    "文件", "目录", "文件夹", "代码库", "源码", "项目", "工程", "仓库", "依赖",
+  ] {
+    if p.contains(kw) {
+      return true
+    }
+  }
+  // 明显的操作 / 排障动词。
+  for kw in [
+    "修改", "改成", "改一下", "改下", "帮我改", "修复", "修好", "重写", "实现",
+    "添加", "新增", "增加", "删除", "移除", "重构", "优化", "创建", "新建",
+    "编写", "写一个", "写个", "帮我写", "生成", "运行", "执行", "测试", "部署",
+    "安装", "配置", "设置", "调试", "排查", "定位", "搜索", "查找", "检查",
+    "审查", "分析", "对比", "迁移", "升级", "替换", "移植", "注释", "文档",
+    "报错", "错误", "异常", "失败", "崩溃", "卡住", "不工作", "不能用",
+    "打不开", "没反应", "编译", "构建",
+  ] {
+    if p.contains(kw) {
+      return true
+    }
+  }
+  for kw in [
+    "fix", "implement", "add ", "remove", "delete", "refactor", "create",
+    "write", "run ", "execute", "test", "build", "compile", "deploy", "install",
+    "configur", "debug", "investigate", "review", "check", "analy", "migrat",
+    "upgrad", "replac", "error", "crash", "bug", "repo", "codebase",
+  ] {
+    if lower.contains(kw) {
+      return true
+    }
+  }
+  false
+}
+
+/// ASCII 小写化（保留其余字符原样）。
+fn ascii_lower(s : String) -> String {
+  let sb = StringBuilder()
+  for ch in s {
+    let code = ch.to_int()
+    if code >= 0x41 && code <= 0x5A {
+      sb.write_char((code + 32).unsafe_to_char())
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
 
 /// Offline smoke test of the tool layer (no API key required).
 pub fn selftest() -> Unit {
@@ -65,33 +209,58 @@ pub async fn run_once_stream_with_callback(
   on_done~ : (Result[String, String]) -> Unit,
   confirm~ : async (String, String) -> Bool = async fn(_, _) { true },
   dangerous~ : Array[String] = ["run_command", "write_file"],
+  system~ : String = system_prompt,
+  should_stop~ : () -> Bool = fn() { false },
+  on_retry~ : (Int, Int) -> Unit = fn(_, _) {},
 ) -> Unit {
-  log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 ===")
-  let messages : Array[Msg] = [Msg::System(system_prompt), Msg::User(prompt)]
+  log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 (system=\{system.length()}) ===")
+  let messages : Array[Msg] = [Msg::System(system), Msg::User(prompt)]
   let working : Array[Msg] = messages.copy()
   let mut round = 0
+  let mut tools_on = true
+  // 降级标志：请求失败按错误特征逐级降级（仅影响当前请求）
+  let mut flatten_history = false // 工具不支持 → 历史改写为纯文本
+  let mut system_simplified = false // system 位置不合规 → 去掉环境附加段重试
+  let mut transient_retries = 0 // 瞬时错误（网络抖动 / 上游中断）重试计数
   let mut result : Result[String, String] = Err("达到最大工具轮次仍未得到最终回答")
   let mut finished = false
+  let backoff_ms = fn(n : Int) -> Int {
+    1000 * (1 << (n - 1)) // 1s / 2s / 4s
+  }
   while !finished && round < 16 {
     round = round + 1
-    log_append("round \{round} 开始 (working=\{working.length()} 条消息)")
-    let resp_text = try native_http_post_stream(cfg, encode_request(cfg, working), on_delta~, on_reasoning~) catch {
+    log_append("round \{round} 开始 (working=\{working.length()} 条消息, tools=\{tools_on}, flatten=\{flatten_history})")
+    let req_system = if tools_on {
+      system
+    } else {
+      system + "\n注意：当前接口不支持工具调用，请直接用文字回答，不要尝试调用工具。"
+    }
+    // 降级：工具不支持 → 历史改写为 user/assistant 交替纯文本
+    let effective_messages = if flatten_history {
+      flatten_history_to_text(working)
+    } else {
+      working
+    }
+    let resp_text = try native_http_post_stream(cfg, encode_request(cfg, effective_messages, system=req_system, tools=tools_on, env_append=!system_simplified), on_delta~, on_reasoning~, should_stop~) catch {
       e => {
-        // 网络类瞬时故障（如 DNS "No such host is known"）自动重试一次
-        log_append("round \{round} 网络错误(首次): \{e}")
-        @async.sleep(1000)
-        try native_http_post_stream(cfg, encode_request(cfg, working), on_delta~, on_reasoning~) catch {
-          e2 => {
-            log_append("round \{round} 网络错误(重试仍失败): \{e2}")
-            result = Err("网络错误: \{e2}")
-            finished = true
-            ""
-          }
-        }
+        log_append("round \{round} 网络错误: \{e}")
+        "网络错误: \{e}"
       }
     }
     log_append("round \{round} 响应字节=\{resp_text.length()}")
-    if !finished {
+    // 停止检查点 1：流读取结束后（已收内容保留在合成响应里）
+    if should_stop() {
+      let partial = choice_string(first_choice_message(parse_json_or(resp_text)), "content")
+      log_append("stop 检查点：保留 \{partial.length()} 字符已收内容，安全退出")
+      result = Ok(partial)
+      finished = true
+    }
+    // 网络层错误与 agent_step 错误共用瞬时可重试分类
+    let step_error = if finished {
+      ""
+    } else if resp_text.has_prefix("网络错误:") {
+      resp_text
+    } else {
       let step = try agent_step_async(
         cfg,
         working,
@@ -108,17 +277,51 @@ pub async fn run_once_stream_with_callback(
       }
       match step {
         Err(e) => {
-          log_append("round \{round} agent_step 错误: \{e}")
-          result = Err(e)
-          finished = true
+          // 降级链：工具不支持 → 纯文本历史重试；system 位置/条数不合规 →
+          // 去掉环境附加段重试（下一轮生效）；仅影响当前请求。
+          if tools_on && is_tool_unsupported_error(e) {
+            log_append("round \{round} 接口不支持工具调用，降级为无工具+纯文本历史重试: \{e}")
+            tools_on = false
+            flatten_history = true
+            e
+          } else if !system_simplified && is_system_position_error(e) {
+            log_append("round \{round} system 位置/条数不合规，下一轮去掉环境附加段重试: \{e}")
+            system_simplified = true
+            e
+          } else {
+            e
+          }
         }
         Ok(Final(reply)) => {
           log_append("round \{round} 最终回答 (\{reply.length()} 字符)")
           result = Ok(reply)
           finished = true
+          ""
         }
-        Ok(Continue) => log_append("round \{round} 工具轮完成，继续")
+        Ok(Continue) => {
+          log_append("round \{round} 工具轮完成，继续")
+          ""
+        }
       }
+    }
+    if !finished && step_error != "" {
+      // 停止检查点 2：错误路径也保留已收内容安全退出
+      if should_stop() {
+        let partial = choice_string(first_choice_message(parse_json_or(resp_text)), "content")
+        log_append("stop 检查点(错误路径)：保留 \{partial.length()} 字符已收内容")
+        result = Ok(partial)
+        finished = true
+      } else if is_transient_error(step_error) && transient_retries < 3 {
+        transient_retries += 1
+        log_append("round \{round} 瞬时错误，第 \{transient_retries}/3 次重试 (退避 \{backoff_ms(transient_retries)}ms): \{step_error}")
+        on_retry(transient_retries, 3)
+        @async.sleep(backoff_ms(transient_retries).to_int())
+        round -= 1 // 同一轮次重试
+        continue
+      }
+      log_append("round \{round} 最终错误: \{step_error}")
+      result = Err(step_error)
+      finished = true
     }
   }
   let done_desc = match result {
@@ -126,6 +329,65 @@ pub async fn run_once_stream_with_callback(
     Err(e) => "失败: \{e}"
   }
   log_append("=== on_done: \{done_desc} ===")
+  on_done(result)
+}
+
+/// 轻量单轮对话（不带工具）：用于问候 / 致谢等无需探索代码库的输入。
+/// 只发一次请求，解析 content 后通过 `on_done` 返回，不走工具循环。
+pub async fn run_chat_stream_with_callback(
+  cfg : Config,
+  prompt : String,
+  on_delta~ : (String) -> Unit,
+  on_reasoning~ : (String) -> Unit = _ => (),
+  on_done~ : (Result[String, String]) -> Unit,
+  system~ : String = chat_system_prompt,
+  should_stop~ : () -> Bool = fn() { false },
+) -> Unit {
+  log_append("=== 轻量对话: model=\{cfg.model} prompt \{prompt.length()} 字符 ===")
+  let body = encode_chat_request(cfg, prompt, system~)
+  let mut result : Result[String, String] = Err("网络错误")
+  let mut failed = false
+  let resp_text = try native_http_post_stream(cfg, body, on_delta~, on_reasoning~, should_stop~) catch {
+    e => {
+      // 与工具路径一致：瞬时网络故障自动重试一次
+      log_append("轻量对话网络错误(首次): \{e}")
+      @async.sleep(1000)
+      try native_http_post_stream(cfg, body, on_delta~, on_reasoning~, should_stop~) catch {
+        e2 => {
+          log_append("轻量对话网络错误(重试仍失败): \{e2}")
+          result = Err("网络错误: \{e2}")
+          failed = true
+          ""
+        }
+      }
+    }
+  }
+  if !failed {
+    let parsed = parse_json_or(resp_text)
+    result = match err_message(parsed) {
+      Some(msg) => Err("API 错误: " + msg)
+      None =>
+        match response_problem(parsed, resp_text) {
+          Some(reason) => Err("模型响应异常: " + reason)
+          None => {
+            let content = choice_string(first_choice_message(parsed), "content")
+            // ⏹ 停止请求：保留已收内容（可能为空），不视为错误
+            if should_stop() {
+              Ok(content)
+            } else if content.trim() == "" {
+              Err("模型返回了空内容（该模型可能不支持当前请求格式，或触发了内容过滤）")
+            } else {
+              Ok(content)
+            }
+          }
+        }
+    }
+  }
+  let done_desc = match result {
+    Ok(r) => "成功(\{r.length()} 字符)"
+    Err(e) => "失败: \{e}"
+  }
+  log_append("=== 轻量对话 on_done: \{done_desc} ===")
   on_done(result)
 }
 
@@ -146,11 +408,31 @@ async fn agent_step_async(
     Some(msg) => return Err("API 错误: " + msg)
     None => ()
   }
+  match response_problem(parsed, resp_text) {
+    Some(reason) => return Err("模型响应异常: " + reason)
+    None => ()
+  }
   let choice = first_choice_message(parsed)
   let content = choice_string(choice, "content")
   let tool_calls = choice_tool_calls(choice)
   if tool_calls.length() == 0 {
-    return Ok(Final(content))
+    if content.trim() != "" {
+      return Ok(Final(content))
+    }
+    // 工具轮之后模型没有给出文字总结时，生成完成摘要，避免界面显示空回复。
+    let mut tool_count = 0
+    for m in working {
+      match m {
+        Msg::ToolResult(_, _, _) => tool_count += 1
+        _ => ()
+      }
+    }
+    if tool_count > 0 {
+      return Ok(
+        Final("已完成 \{tool_count} 次工具操作，模型未返回文字总结。可在上方查看工具输出。"),
+      )
+    }
+    return Err("模型返回了空内容（该模型可能不支持当前请求格式，或触发了内容过滤）")
   }
   working.push(Msg::AssistantTools(content, tool_calls))
   for tc in tool_calls {
@@ -220,10 +502,17 @@ fn agent_step(
     Some(msg) => return Err("API 错误: " + msg)
     None => ()
   }
+  match response_problem(parsed, resp_text) {
+    Some(reason) => return Err("模型响应异常: " + reason)
+    None => ()
+  }
   let choice = first_choice_message(parsed)
   let content = choice_string(choice, "content")
   let tool_calls = choice_tool_calls(choice)
   if tool_calls.length() == 0 {
+    if content.trim() == "" {
+      return Err("模型返回了空内容（该模型可能不支持当前请求格式，或触发了内容过滤）")
+    }
     return Ok(Final(content))
   }
   working.push(Msg::Assistant(content))
@@ -325,17 +614,119 @@ fn agent_loop_sync(cfg : Config, messages : Array[Msg]) -> Result[String, String
   Err("达到最大工具轮次仍未得到最终回答")
 }
 
-fn encode_request(cfg : Config, messages : Array[Msg]) -> String {
+pub fn encode_request(
+  cfg : Config,
+  messages : Array[Msg],
+  system~ : String = system_prompt,
+  tools~ : Bool = true,
+  env_append~ : Bool = true,
+) -> String {
   let cwd = tool_cwd()
   let env_content =
     "运行环境: Windows；shell 为 cmd.exe（请使用 Windows 命令，如 dir 而非 ls/pwd）；当前工作目录: " +
     (if cwd == "" { "（进程默认）" } else { cwd }) +
     "；read_file/write_file/list_dir 基于该目录。"
+  // 单条 system（环境说明以 \n\n 并入），严格模型（要求 system 必须在最前
+  // 且只有一条）也能接受；system 位置不合规降级时去掉环境附加段。
+  let merged_system = if env_append {
+    system + "\n\n" + env_content
+  } else {
+    system
+  }
+  let head =
+    "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
+    "{\"role\":\"system\",\"content\":" + json_escape(merged_system) + "}," +
+    encode_message_items(messages)
+  if tools {
+    head + "],\"tools\":" + encode_tools(builtin_tools()) + "}"
+  } else {
+    head + "]}"
+  }
+}
+
+///| 编码自测样例历史（含工具轮），供外部编码验证使用。
+pub fn test_history() -> Array[Msg] {
+  [
+    Msg::System("SYS"),
+    Msg::User("ping"),
+    Msg::AssistantTools(
+      "我先看一下",
+      [ToolCall::make("c1", "list_dir", "{\"path\":\".\"}")],
+    ),
+    Msg::ToolResult("c1", "list_dir", "main.mbt\nagent.mbt"),
+    Msg::User("继续"),
+  ]
+}
+
+/// 把多轮工具历史改写为 user/assistant 交替纯文本（供不支持 tools 字段的
+/// 接口降级使用）：assistant 工具轮转为「我调用了工具 X：结果摘要」文本。
+pub fn flatten_history_to_text(messages : Array[Msg]) -> Array[Msg] {
+  let out : Array[Msg] = []
+  for m in messages {
+    match m {
+      Msg::System(s) => out.push(Msg::System(s))
+      Msg::User(s) => out.push(Msg::User(s))
+      Msg::Assistant(s) => out.push(Msg::Assistant(s))
+      Msg::AssistantTools(s, calls) => {
+        let sb = StringBuilder()
+        sb.write_string(s)
+        for tc in calls {
+          let arg = if tc.arguments.length() > 120 {
+            substr_by_code(tc.arguments, 0, 120) + "…"
+          } else {
+            tc.arguments
+          }
+          sb.write_string("\n[我调用了工具 \{tc.name}（参数: \{arg}）]")
+        }
+        out.push(Msg::Assistant(sb.to_string()))
+      }
+      Msg::ToolResult(_id, name, content) => {
+        let c = if content.length() > 300 {
+          substr_by_code(content, 0, 300) + "…"
+        } else {
+          content
+        }
+        out.push(Msg::User("[工具 \{name} 返回结果]\n\{c}"))
+      }
+    }
+  }
+  out
+}
+
+/// 识别「system 消息位置/条数不合规」类错误（如 HTTP 400
+/// "System message must be at the beginning"）。
+fn is_system_position_error(e : String) -> Bool {
+  let lower = ascii_lower(e)
+  lower.contains("system message") || lower.contains("system prompt") ||
+  (lower.contains("system") && lower.contains("beginning"))
+}
+
+///|
+/// 瞬时可重试错误：上游连接中断 / 网关读超时 / DNS 抖动 / 网络拒绝。
+/// 注意确定性 400（如 system 位置不合规）不在此列，由降级链处理。
+pub fn is_transient_error(e : String) -> Bool {
+  let lower = ascii_lower(e)
+  lower.contains("openaiexception") ||
+  lower.contains("unexpected end of data") ||
+  lower.contains("unexpected end of stream") ||
+  lower.contains("timeout") ||
+  lower.contains("timed out") ||
+  lower.contains("no such host") ||
+  lower.contains("semaphore timeout") ||
+  lower.contains("connection refused") ||
+  lower.contains("网络错误") ||
+  lower.contains("连接被拒绝")
+}
+
+/// 轻量对话请求：单轮 system + user，不带 tools 字段，模型无从发起工具调用。
+fn encode_chat_request(
+  cfg : Config,
+  prompt : String,
+  system~ : String = chat_system_prompt,
+) -> String {
   "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
-  "{\"role\":\"system\",\"content\":" + json_escape(system_prompt) + "}," +
-  "{\"role\":\"system\",\"content\":" + json_escape(env_content) + "}," +
-  encode_message_items(messages) +
-  "],\"tools\":" + encode_tools(builtin_tools()) + "}"
+  "{\"role\":\"system\",\"content\":" + json_escape(system) + "}," +
+  "{\"role\":\"user\",\"content\":" + json_escape(prompt) + "}]}"
 }
 
 /// Encode conversation messages WITHOUT the surrounding brackets (the caller
@@ -385,6 +776,45 @@ fn encode_message_items(messages : Array[Msg]) -> String {
 fn parse_json_or(s : String) -> @json.Json {
   try @json.parse(s) catch {
     _ => @json.null
+  }
+}
+
+/// 接口不支持 tools 字段时的 400 错误识别（用于自动降级为纯文本请求）。
+fn is_tool_unsupported_error(msg : String) -> Bool {
+  let lower = msg.to_lower()
+  (lower.contains("tool") || lower.contains("function")) &&
+  (lower.contains("support") ||
+    lower.contains("not allowed") ||
+    lower.contains("unknown") ||
+    lower.contains("invalid") ||
+    lower.contains("unexpected"))
+}
+
+/// 判断一个没有 `error` 字段的响应是否可用（有 choices）。返回 Some(原因)
+/// 表示响应不可用，供上层转成明确错误而不是静默的空回答。
+fn response_problem(parsed : @json.Json, resp_text : String) -> Option[String] {
+  match parsed {
+    @json.Object(map) =>
+      match map.get("choices") {
+        Some(@json.Array(arr)) =>
+          if arr.length() == 0 {
+            Some("响应中没有 choices")
+          } else {
+            None
+          }
+        _ =>
+          if resp_text.trim() == "" {
+            Some("模型返回了空响应")
+          } else {
+            Some("响应缺少 choices 字段")
+          }
+      }
+    _ =>
+      if resp_text.trim() == "" {
+        Some("模型返回了空响应")
+      } else {
+        Some("响应不是有效 JSON: " + substr_by_code(resp_text, 0, 120))
+      }
   }
 }
 

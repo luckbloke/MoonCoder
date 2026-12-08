@@ -3,7 +3,11 @@
 
 pub fn auth_headers(api_key : String) -> Map[@http.CaseInsensitiveString, String] {
   let m : Map[@http.CaseInsensitiveString, String] = Map([])
-  m.set(@http.CaseInsensitiveString("Authorization"), "Bearer " + api_key)
+  // 允许空 token（如 kilo 免费模型）：api_key 非空才加 Authorization 头，
+  // 为空就不发该头（绝不发送空 Bearer）。
+  if api_key != "" {
+    m.set(@http.CaseInsensitiveString("Authorization"), "Bearer " + api_key)
+  }
   m.set(@http.CaseInsensitiveString("Content-Type"), "application/json")
   m
 }
@@ -24,7 +28,9 @@ pub async fn native_http_post(cfg : Config, body : String) -> String raise {
   )
   let text = bytes_to_text(message_body.binary())
   if header.code != 200 {
-    return "{\"error\":{\"message\":\"HTTP \{header.code}: \{json_escape(text)}\"}}"
+    return "{\"error\":{\"message\":" +
+      json_escape("HTTP \{header.code}: \{text}") +
+      "}}"
   }
   text
 }
@@ -53,6 +59,7 @@ pub async fn native_http_post_stream(
   body : String,
   on_delta~ : (String) -> Unit,
   on_reasoning~ : (String) -> Unit = _ => (),
+  should_stop~ : () -> Bool = fn() { false },
 ) -> String raise {
   let stream_body = if body.contains("\"messages\"") {
     // insert "stream":true before the closing brace
@@ -72,7 +79,9 @@ pub async fn native_http_post_stream(
   if header.code != 200 {
     let all = conn.text.read_all()
     log_append("stream 非200响应 \{all.length()} 字节")
-    return "{\"error\":{\"message\":\"HTTP \{header.code}: \{json_escape(all)}\"}}"
+    return "{\"error\":{\"message\":" +
+      json_escape("HTTP \{header.code}: \{all}") +
+      "}}"
   }
   let content = StringBuilder()
   let tools : Array[StreamToolCall] = []
@@ -81,7 +90,13 @@ pub async fn native_http_post_stream(
   let mut saw_reasoning = false
   let mut saw_content = false
   let mut timed_out = false
+  let mut stop_hit = false
   while !done {
+    if should_stop() {
+      stop_hit = true
+      log_append("stream 收到停止请求，保留已收内容")
+      break
+    }
     // hardening: never block forever waiting for an SSE line (60s cap)
     let line = match @async.with_timeout_opt(60000, async fn() {
       try conn.text.read_line() catch {
@@ -118,6 +133,9 @@ pub async fn native_http_post_stream(
           let cut = if payload.length() > 400 { 400 } else { payload.length() }
           log_append("stream raw delta \{payload.length()} 字符")
         }
+        // 诊断：记录每个 SSE data 片段（截断），用于排查某些模型空回复。
+        let pcut = if payload.length() > 300 { 300 } else { payload.length() }
+        log_append("SSE: " + payload.substring(start=0, end=pcut))
         let parsed = parse_json_or(payload)
         match parsed {
           @json.Object(map) => {
@@ -239,7 +257,12 @@ pub async fn native_http_post_stream(
     }
   }
   if timed_out && content.to_string() == "" && tools.length() == 0 {
-    return "{\"error\":{\"message\":\"SSE 60 秒无数据，已中断\"}}"
+    // 60s 无数据且无任何内容：返回瞬时错误文本（重试链会识别 timeout）
+    return "{\"error\":{\"message\":\"SSE timeout: 60 秒无数据，连接中断\"}}"
+  }
+  if timed_out && content.to_string() == "" && tools.length() == 0 {
+    // 60s 无数据且无任何内容：返回瞬时错误文本（重试链会识别 timeout）
+    return "{\"error\":{\"message\":\"SSE timeout: 60 秒无数据，连接中断\"}}"
   }
   // synthesize a non-stream style response
   let buf = StringBuilder()
@@ -266,7 +289,13 @@ pub async fn native_http_post_stream(
     }
     buf.write_string("]")
   }
-  buf.write_string("}}]}")
+  buf.write_string("}}") // message + choice 对象闭合
+  buf.write_string("]") // choices 数组闭合
+  if stop_hit {
+    // 停止请求：外层对象标注已停止，保留已收内容（UI 追加 ⏹ 标注）
+    buf.write_string(",\"stop_hit\":true")
+  }
+  buf.write_string("}") // 外层对象闭合
   let synth = buf.to_string()
   let cut = if synth.length() > 600 { 600 } else { synth.length() }
   log_append("stream 合成响应 \{synth.length()} 字符")

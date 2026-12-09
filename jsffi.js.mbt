@@ -21,6 +21,10 @@ extern "js" fn js_write_file(path : String, content : String) -> Unit =
 extern "js" fn js_path_exists(path : String) -> Bool =
   #|((path) => globalThis.process.getBuiltinModule("fs").existsSync(path))
 
+/// Check whether a path is a directory (JS backend).
+pub fn js_is_dir(path : String) -> Bool =
+  #|((path) => { try { return globalThis.process.getBuiltinModule("fs").statSync(path).isDirectory() } catch { return false } })
+
 /// Read a whole file as raw bytes (Node fs; for image attachment base64).
 pub fn js_read_file_bytes(path : String) -> Bytes? {
   try {
@@ -43,6 +47,12 @@ extern "js" fn js_run_command(cmd : String) -> String =
   #|((cmd) => { const cp = globalThis.process.getBuiltinModule("child_process");
   #| try { return cp.execSync(cmd, { encoding: "utf8", stdio: ["ignore","pipe","pipe"], timeout: 120000 }).toString(); }
   #| catch (e) { return "ERROR: " + String(e.stdout || "") + String(e.stderr || e.message || e); } })
+
+/// Pick a directory with the OS dialog (JS backend: not supported).
+pub fn js_pick_folder(initial : String) -> String {
+  let _ = initial
+  ""
+}
 
 /// Synchronous HTTP POST via curl (args array avoids shell quoting issues).
 extern "js" fn js_http_post(url : String, body : String, api_key : String) -> String =

@@ -241,6 +241,15 @@ fn read_whole_file(path : String) -> String? {
   }
 }
 
+/// UTF-8 字符串转 UTF-16LE 字节（无终止符），用于 PowerShell -EncodedCommand。
+fn utf16le_bytes(s : String) -> Bytes {
+  let src = @utf8.encode(s).to_fixedarray()
+  let wlen = c_mb_to_wide(65001, 0, src, src.length(), probe_buf, 0)
+  let wide : FixedArray[Byte] = FixedArray::make(wlen * 2, b'\x00')
+  let _ = c_mb_to_wide(65001, 0, src, src.length(), wide, wlen * 2)
+  Bytes::from_array(wide)
+}
+
 /// UTF-8 字符串转 UTF-16LE（双零终止）宽字符缓冲，供 CreateProcessW 等 W API 使用。
 fn utf16_cstr(s : String) -> FixedArray[Byte] {
   let b = @utf8.encode(s)
@@ -289,6 +298,28 @@ fn run_capture(cmd : String) -> String {
   }
   let _ = c_delete_file_w(utf8_path_to_wide(tmp))
   out
+}
+
+/// 同 run_capture，但不设置 STARTF_USESHOWWINDOW/SW_HIDE。
+/// Windows 会把启动信息里的 SW_HIDE 应用到进程创建的「第一个顶层窗口」，
+/// 若该窗口恰是我们要弹出的对话框（目录选择框），对话框就会被隐藏。
+/// CREATE_NO_WINDOW 只抑制控制台窗口，不影响后续窗体的显示。
+fn run_process_no_window(cmdline : String) -> Unit {
+  let cmd_w = utf16_cstr(cmdline)
+  let si : FixedArray[Byte] = FixedArray::make(104, b'\x00')
+  si[0] = b'\x68' // cb = 104
+  si[1] = b'\x00'
+  si[2] = b'\x00'
+  si[3] = b'\x00'
+  let pi : FixedArray[Byte] = FixedArray::make(24, b'\x00')
+  let ok = c_create_process_w(0L, cmd_w, 0L, 0L, 0, 0x08000000, 0L, 0L, si, pi)
+  if ok != 0 {
+    let hprocess = pi[0].to_int().to_int64().lor(pi[1].to_int().to_int64().lsl(8)).lor(pi[2].to_int().to_int64().lsl(16)).lor(pi[3].to_int().to_int64().lsl(24))
+    let hthread = pi[8].to_int().to_int64().lor(pi[9].to_int().to_int64().lsl(8)).lor(pi[10].to_int().to_int64().lsl(16)).lor(pi[11].to_int().to_int64().lsl(24))
+    let _ = c_wait_for_single_object(hprocess, 0xFFFFFFFF)
+    let _ = c_close_handle(hthread)
+    let _ = c_close_handle(hprocess)
+  }
 }
 
 // ---- public API (matches jsffi.js.mbt) ----
@@ -476,6 +507,12 @@ pub fn js_path_exists(path : String) -> Bool {
   c_get_file_attributes_w(utf8_path_to_wide(path)) != -1
 }
 
+/// 路径是否为目录（FILE_ATTRIBUTE_DIRECTORY = 0x10）。
+pub fn js_is_dir(path : String) -> Bool {
+  let attr = c_get_file_attributes_w(utf8_path_to_wide(path))
+  attr != -1 && attr.land(0x10) != 0
+}
+
 pub fn js_list_dir(path : String) -> String {
   // Native FindFirstFileW enumeration: deterministic, instant, no cmd window.
   let pattern = if path.has_suffix("\\") || path.has_suffix("/") {
@@ -517,6 +554,78 @@ pub fn js_run_command(cmd : String) -> String {
     let _ = c_set_current_directory_w(utf8_path_to_wide(cwd))
   }
   run_capture("cmd /c chcp 65001 >nul & " + cmd)
+}
+
+///|
+/// 弹出系统“选择文件夹”对话框（资源管理器样式：地址栏、返回/向上、左侧导航，
+/// 可跳到任意父级 / 其他盘目录），返回所选目录（取消返回 ""）。
+/// 以 CREATE_NO_WINDOW 启动 PowerShell（控制台不弹），但不用 STARTF_USESHOWWINDOW/SW_HIDE
+/// （那会把第一个顶层窗口——对话框——也隐藏）。不设 owner（owner 线程正阻塞等待时
+/// 设置 owner 会死锁）；对话框脚本用 IFileOpenDialog 实现（见 scripts/folder-picker.ps1）。
+/// 选择结果以 UTF-8 写回临时文件后读取。
+pub fn js_pick_folder(initial : String) -> String {
+  let scratch = picker_scratch_dir()
+  let result_file = scratch + "mooncoder-pick-folder.txt"
+  let _ = c_delete_file_w(utf8_path_to_wide(result_file))
+  let script = folder_picker_script_template
+    .replace(old="__TITLE__", new="选择工作区目录")
+    .replace(old="__INITIAL__", new=ps_single_quote_escape(initial))
+    .replace(old="__RESULT__", new=ps_single_quote_escape(result_file))
+    .replace(old="__SCRATCH__", new=ps_single_quote_escape(scratch))
+  // -EncodedCommand 以 base64(UTF-16LE) 传脚本，彻底避免引号/中文转义问题。
+  let encoded = @base64.encode(utf16le_bytes(script).exact_view())
+  run_process_no_window("powershell -NoProfile -STA -EncodedCommand " + encoded)
+  let out = match read_whole_file(result_file) {
+    Some(s) => s.trim().to_owned()
+    None => ""
+  }
+  if out.has_prefix("ERR:") {
+    log_append("目录选择失败: " + out)
+    let _ = c_delete_file_w(utf8_path_to_wide(result_file))
+    return ""
+  }
+  let _ = c_delete_file_w(utf8_path_to_wide(result_file))
+  out
+}
+
+///|
+/// 为选择框脚本挑选一个可写临时目录：系统 TEMP → TEMP\Low → 当前工作目录。
+/// 低完整性进程无法写系统 TEMP，Add-Type 编译会失败，因此先写探针文件验证。
+fn picker_scratch_dir() -> String {
+  let tmpbuf : FixedArray[Byte] = FixedArray::make(260, b'\x00')
+  let _ = c_get_temp_path_a(260, tmpbuf)
+  let tmpdir = bytes_to_string_stop(tmpbuf)
+  let cands : Array[String] = []
+  if tmpdir != "" {
+    cands.push(tmpdir)
+    cands.push(tmpdir + "Low")
+  }
+  let cwd = js_get_cwd()
+  if cwd != "" {
+    cands.push(cwd)
+  }
+  for d in cands {
+    let base = if d.has_suffix("\\") || d.has_suffix("/") {
+      d
+    } else {
+      d + "\\"
+    }
+    let probe = base + "mooncoder-pick-probe.txt"
+    let probe_w = utf8_path_to_wide(probe)
+    let f = c_wfopen(probe_w, utf16_cstr("wb"))
+    if f != 0L {
+      let _ = c_fclose(f)
+      let _ = c_delete_file_w(probe_w)
+      return base
+    }
+  }
+  js_get_cwd() + "\\"
+}
+
+///|
+/// 转义 PowerShell 单引号字符串内容（' → ''）。
+fn ps_single_quote_escape(s : String) -> String {
+  s.replace(old="'", new="''")
 }
 
 pub fn js_http_post(url : String, body : String, api_key : String) -> String {

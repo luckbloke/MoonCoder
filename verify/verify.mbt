@@ -201,9 +201,12 @@ fn clip(s : String, max : Int) -> String {
 ///|
 /// Run a plan sequentially in the current tool working directory. Stops after
 /// the first failing step so a failed build does not trigger a long test run.
-pub async fn run_plan(plan : ProjectPlan) -> Array[VerifyResult] {
+pub async fn run_plan(plan : ProjectPlan, workdir~ : String = "") -> Array[VerifyResult] {
   let out : Array[VerifyResult] = []
   for step in plan.steps {
+    if workdir != "" {
+      @mooncoder.set_tool_cwd(workdir)
+    }
     let label = step.label
     let command = step.command
     let res = try {

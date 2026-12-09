@@ -74,6 +74,7 @@ async fn agent_turn(
   confirm~ : async (String, String) -> Bool,
   dangerous~ : Array[String],
   should_stop~ : () -> Bool,
+  workdir~ : String = "",
 ) -> Result[String, String] {
   let result : Ref[Result[String, String]] = Ref(Err("agent 未返回结果"))
   @mooncoder.run_once_stream_with_callback(
@@ -89,6 +90,7 @@ async fn agent_turn(
     dangerous~,
     system~,
     should_stop~,
+    workdir~,
   )
   result.val
 }
@@ -110,7 +112,11 @@ pub async fn run_pipeline(
   dangerous~ : Array[String] = ["run_command", "write_file"],
   should_stop~ : () -> Bool = fn() { false },
   on_done~ : (Result[String, String]) -> Unit,
+  workdir~ : String = "",
 ) -> Unit {
+  if workdir != "" {
+    @mooncoder.set_tool_cwd(workdir)
+  }
   // 停止优先：一旦用户请求停止，不再启动任何阶段（避免停止后仍逐阶段发请求）。
   if should_stop() {
     on_done(Ok(""))
@@ -134,6 +140,7 @@ pub async fn run_pipeline(
     confirm~,
     dangerous~,
     should_stop~,
+    workdir~,
   ) {
     Ok(s) => s
     Err(e) => {
@@ -165,6 +172,7 @@ pub async fn run_pipeline(
     confirm~,
     dangerous~,
     should_stop~,
+    workdir~,
   ) {
     Ok(s) => s
     Err(e) => {
@@ -182,6 +190,9 @@ pub async fn run_pipeline(
   let mut verify_report = "未启用自动验证。"
   let mut verify_ok = true
   if opts.verify {
+    if workdir != "" {
+      @mooncoder.set_tool_cwd(workdir)
+    }
     let vplan = @verify.detect_project(@mooncoder.tool_cwd())
     if !vplan.has_steps() {
       on_stage("验证", "未检测到可识别的项目类型")
@@ -197,7 +208,7 @@ pub async fn run_pipeline(
         }
         round = round + 1
         on_stage("验证", "第 \{round} 轮 · \{vplan.kind()}")
-        let results = @verify.run_plan(vplan)
+        let results = @verify.run_plan(vplan, workdir~)
         verify_ok = @verify.all_ok(results)
         verify_report = @verify.render(results)
         on_delta("\n" + verify_report + "\n")
@@ -222,6 +233,7 @@ pub async fn run_pipeline(
             confirm~,
             dangerous~,
             should_stop~,
+            workdir~,
           ) {
             Ok(s) =>
               exec_summary = exec_summary + "\n\n[自动修复 round " + round.to_string() + "]\n" + s
@@ -265,6 +277,7 @@ pub async fn run_pipeline(
     confirm~,
     dangerous~,
     should_stop~,
+    workdir~,
   ) {
     Ok(s) => on_done(Ok(s))
     Err(e) => on_done(Err("审查阶段失败: " + e))

@@ -216,8 +216,14 @@ pub async fn run_once_stream_with_callback(
   should_stop~ : () -> Bool = fn() { false },
   on_retry~ : (Int, Int) -> Unit = fn(_, _) {},
   image_paths~ : Array[String] = [],
+  workdir~ : String = "",
 ) -> Unit {
-  log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 (system=\{system.length()}) image_paths=\{image_paths.length()} ===")
+  // 工作区跟随会话：把本任务绑定的目录设为工具 cwd。各会话可能并行生成，
+  // 因此每轮/每次工具调用前都会重置（见下方与 agent_step_async）。
+  if workdir != "" {
+    set_tool_cwd(workdir)
+  }
+  log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 (system=\{system.length()}) image_paths=\{image_paths.length()} cwd=\{workdir} ===")
   // 停止优先：用户已点「停止」时不再发起任何请求，直接以空内容结束。
   if should_stop() {
     log_append("提交前已请求停止，跳过本次请求")
@@ -276,6 +282,9 @@ pub async fn run_once_stream_with_callback(
   }
   while !finished && round < 16 {
     round = round + 1
+    if workdir != "" {
+      set_tool_cwd(workdir)
+    }
     log_append("round \{round} 开始 (working=\{working.length()} 条消息, tools=\{tools_on}, flatten=\{flatten_history})")
     let req_system = if tools_on {
       system
@@ -316,6 +325,7 @@ pub async fn run_once_stream_with_callback(
         on_tool_result~,
         confirm~,
         dangerous~,
+        workdir~,
       ) catch {
         e => {
           log_append("round \{round} 工具执行异常: \{e}")
@@ -391,7 +401,11 @@ pub async fn run_chat_stream_with_callback(
   system~ : String = chat_system_prompt,
   should_stop~ : () -> Bool = fn() { false },
   image_paths~ : Array[String] = [],
+  workdir~ : String = "",
 ) -> Unit {
+  if workdir != "" {
+    set_tool_cwd(workdir)
+  }
   log_append("=== 轻量对话: model=\{cfg.model} prompt \{prompt.length()} 字符 ===")
   // 停止优先：用户已点「停止」时不再发起请求。
   if should_stop() {
@@ -489,6 +503,7 @@ async fn agent_step_async(
   on_tool_result~ : (String) -> Unit = default_on_tool_result,
   confirm~ : async (String, String) -> Bool = async fn(_, _) { true },
   dangerous~ : Array[String] = ["run_command", "write_file"],
+  workdir~ : String = "",
 ) -> Result[StepResult, String] raise {
   let parsed = parse_json_or(resp_text)
   match err_message(parsed) {
@@ -525,6 +540,9 @@ async fn agent_step_async(
   for tc in tool_calls {
     on_tool(tc.name, tc.arguments)
     log_append("工具执行中: \{tc.name}")
+    if workdir != "" {
+      set_tool_cwd(workdir)
+    }
     let result = execute_tool_async(tc, confirm~, dangerous~)
     log_append("工具结果: \{tc.name} (\{result.length()} 字符)")
     on_tool_result(result)

@@ -98,6 +98,9 @@ extern "C" fn c_get_temp_path_a(n : Int, buf : FixedArray[Byte]) -> Int = "GetTe
 #borrow(buf)
 extern "C" fn c_get_current_directory_a(n : Int, buf : FixedArray[Byte]) -> Int = "GetCurrentDirectoryA"
 
+#borrow(buf)
+extern "C" fn c_get_current_directory_w(n : Int, buf : FixedArray[Byte]) -> Int = "GetCurrentDirectoryW"
+
 // ---- directory enumeration (FindFirstFileW, no cmd subprocess) ----
 
 #borrow(pattern, data)
@@ -369,13 +372,22 @@ pub fn physical_argv() -> FixedArray[String] {
 }
 
 /// Current process working directory (diagnostics / plugin discovery base).
+/// 用宽字符 API 读取：中文/非 ASCII 路径用 A 版会解码失败或被截断。
 pub fn js_get_cwd() -> String {
-  let buf : FixedArray[Byte] = FixedArray::make(1024, b'\x00')
-  let n = c_get_current_directory_a(1024, buf)
+  let buf : FixedArray[Byte] = FixedArray::make(2048, b'\x00')
+  let n = c_get_current_directory_w(1024, buf)
   if n <= 0 {
-    ""
+    // 极端情况下回退到 ANSI 版本
+    let abuf : FixedArray[Byte] = FixedArray::make(1024, b'\x00')
+    let an = c_get_current_directory_a(1024, abuf)
+    if an <= 0 {
+      ""
+    } else {
+      bytes_to_string(bytes_from_prefix(abuf, an))
+    }
   } else {
-    bytes_to_string(bytes_from_prefix(buf, n))
+    // GetCurrentDirectoryW 返回字符数（不含结尾 NUL），不能减 1，否则路径被截断末尾字符。
+    utf16_at(buf, 0, n)
   }
 }
 

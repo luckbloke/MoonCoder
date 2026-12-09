@@ -1,4 +1,4 @@
-/// 编码自测：打印 encode_request 产物，验证
+﻿/// 编码自测：打印 encode_request 产物，验证
 /// 1) 单条合并 system；2) 空 token 时 auth_headers 不含 Authorization；
 /// 3) flatten 历史为 user/assistant 纯文本；4) env_append=false 降级。
 fn sample_history() -> Array[@mooncoder.Msg] {
@@ -70,5 +70,9 @@ async fn main {
   println("[3b] 扁平化助手文本=\{flat_note}（应 true） 结果并入user=\{flat_result}（应 true）")
   println("[样例] \{@mooncoder.js_substr(body2, 0, 400)}")
   @mooncoder.multimodal_selftest("D:\\mooncoder\\temp\\test-photo.png")
+  println("[O1] docx: " + @mooncoder.test_office_extract("D:\\mooncoder\\temp\\office-test\\测试文档.docx"))
+  println("[O2] xlsx: " + @mooncoder.test_office_extract("D:\\mooncoder\\temp\\office-test\\测试表格.xlsx"))
+  println("[O3] pptx: " + @mooncoder.test_office_extract("D:\\mooncoder\\temp\\office-test\\测试演示.pptx"))
+  println("[O4] 损坏文件: " + @mooncoder.test_office_extract("D:\\mooncoder\\temp\\desktop-dbg.log"))
 }
 

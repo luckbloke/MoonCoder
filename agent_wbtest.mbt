@@ -1,4 +1,4 @@
-test "looks_like_small_talk matches greetings and thanks" {
+﻿test "looks_like_small_talk matches greetings and thanks" {
   for s in [
     "你好", " 你好！", "您好。", "嗨", "哈喽~", "早上好", "在吗？", "晚安",
     "Hello", "hi!", "hey", "谢谢", "谢谢你", "多谢", "thanks", "thank you",
@@ -115,3 +115,126 @@ test "needs_tool_work flags operational requests" {
   }
 }
 
+// ---- 多轮上下文（history）----
+
+fn test_field(j : @json.Json, key : String) -> String {
+  match j {
+    @json.Object(m) =>
+      match m.get(key) {
+        Some(@json.String(s)) => s
+        _ => ""
+      }
+    _ => ""
+  }
+}
+
+test "build_history_msgs keeps recent user/ai turns in order" {
+  let entries : Array[(String, String)] = [
+    ("sys", "系统提示不应进入历史"),
+    ("user", "记住数字 42"),
+    ("ai", "已记住数字 42。"),
+    ("user", "我刚才说的数字是多少？"),
+    ("ai", ""),
+  ]
+  let h = build_history_msgs(entries)
+  assert_eq(h.length(), 3)
+  match h[0] {
+    Msg::User(t) => assert_eq(t, "记住数字 42")
+    _ => assert_true(false)
+  }
+  match h[1] {
+    Msg::Assistant(t) => assert_eq(t, "已记住数字 42。")
+    _ => assert_true(false)
+  }
+  match h[2] {
+    Msg::User(t) => assert_eq(t, "我刚才说的数字是多少？")
+    _ => assert_true(false)
+  }
+}
+
+test "build_history_msgs caps message count but keeps the newest" {
+  let entries : Array[(String, String)] = []
+  for i in 0..<30 {
+    entries.push(("user", "u\{i}"))
+  }
+  let h = build_history_msgs(entries)
+  assert_eq(h.length(), 20)
+  match h[0] {
+    Msg::User(t) => assert_eq(t, "u10")
+    _ => assert_true(false)
+  }
+  match h[19] {
+    Msg::User(t) => assert_eq(t, "u29")
+    _ => assert_true(false)
+  }
+}
+
+test "build_history_msgs caps total chars and truncates a huge turn" {
+  let big = StringBuilder()
+  for _i in 0..<5000 {
+    big.write_string("xx")
+  }
+  let s = big.to_string()
+  let h = build_history_msgs([("user", s), ("ai", s), ("user", s)])
+  assert_eq(h.length(), 1)
+  let one = build_history_msgs([("ai", s + s + s)])
+  assert_eq(one.length(), 1)
+  match one[0] {
+    Msg::Assistant(t) => assert_true(t.contains("历史内容已截断"))
+    _ => assert_true(false)
+  }
+}
+
+test "encode_chat_request sends system then history then current user" {
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  let history = build_history_msgs([
+    ("user", "记住数字 42"),
+    ("ai", "已记住数字 42。"),
+  ])
+  let body = encode_chat_request(cfg, "我刚才说的数字是多少？", history=history)
+  let parsed = try @json.parse(body) catch {
+    _ => @json.null
+  }
+  let msgs = match parsed {
+    @json.Object(m) =>
+      match m.get("messages") {
+        Some(@json.Array(a)) => a
+        _ => []
+      }
+    _ => []
+  }
+  assert_eq(msgs.length(), 4)
+  assert_eq(test_field(msgs[0], "role"), "system")
+  assert_eq(test_field(msgs[1], "role"), "user")
+  assert_eq(test_field(msgs[1], "content"), "记住数字 42")
+  assert_eq(test_field(msgs[2], "role"), "assistant")
+  assert_eq(test_field(msgs[2], "content"), "已记住数字 42。")
+  assert_eq(test_field(msgs[3], "role"), "user")
+  assert_eq(test_field(msgs[3], "content"), "我刚才说的数字是多少？")
+}
+test "encode_request carries prior turns for the tool path" {
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  let msgs : Array[Msg] = [
+    Msg::System("sys"),
+    Msg::User("remember number 42"),
+    Msg::Assistant("已记住数字 42。"),
+    Msg::User("what number did I just say"),
+  ]
+  let body = encode_request(cfg, msgs, tools=false, env_append=false)
+  let parsed = try @json.parse(body) catch {
+    _ => @json.null
+  }
+  let arr = match parsed {
+    @json.Object(m) =>
+      match m.get("messages") {
+        Some(@json.Array(a)) => a
+        _ => []
+      }
+    _ => []
+  }
+  assert_eq(arr.length(), 4)
+  assert_eq(test_field(arr[1], "content"), "remember number 42")
+  assert_eq(test_field(arr[2], "role"), "assistant")
+  assert_eq(test_field(arr[2], "content"), "已记住数字 42。")
+  assert_eq(test_field(arr[3], "content"), "what number did I just say")
+}

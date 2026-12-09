@@ -66,6 +66,7 @@ async fn agent_turn(
   cfg : @mooncoder.Config,
   system : String,
   prompt : String,
+  history~ : Array[@mooncoder.Msg] = [],
   on_delta~ : (String) -> Unit,
   on_reasoning~ : (String) -> Unit,
   on_tool~ : (String, String) -> Unit,
@@ -78,6 +79,7 @@ async fn agent_turn(
   @mooncoder.run_once_stream_with_callback(
     cfg,
     prompt,
+    history~,
     on_delta~,
     on_reasoning~,
     on_tool~,
@@ -97,6 +99,7 @@ async fn agent_turn(
 pub async fn run_pipeline(
   cfg : @mooncoder.Config,
   goal : String,
+  history~ : Array[@mooncoder.Msg] = [],
   opts : PipelineOptions,
   on_stage~ : (String, String) -> Unit,
   on_delta~ : (String) -> Unit,
@@ -108,6 +111,11 @@ pub async fn run_pipeline(
   should_stop~ : () -> Bool = fn() { false },
   on_done~ : (Result[String, String]) -> Unit,
 ) -> Unit {
+  // 停止优先：一旦用户请求停止，不再启动任何阶段（避免停止后仍逐阶段发请求）。
+  if should_stop() {
+    on_done(Ok(""))
+    return
+  }
   // ---- 1. 规划 ----
   on_stage("规划", "分析目标与代码库，制定执行计划")
   let plan_prompt =
@@ -118,6 +126,7 @@ pub async fn run_pipeline(
     cfg,
     planner_system,
     plan_prompt,
+    history~,
     on_delta~,
     on_reasoning~,
     on_tool~,
@@ -133,6 +142,11 @@ pub async fn run_pipeline(
     }
   }
 
+  if should_stop() {
+    on_done(Ok(""))
+    return
+  }
+
   // ---- 2. 执行 ----
   on_stage("执行", "按计划实现并自测")
   let exec_prompt =
@@ -143,6 +157,7 @@ pub async fn run_pipeline(
     cfg,
     executor_system,
     exec_prompt,
+    history~,
     on_delta~,
     on_reasoning~,
     on_tool~,
@@ -158,6 +173,11 @@ pub async fn run_pipeline(
     }
   }
 
+  if should_stop() {
+    on_done(Ok(""))
+    return
+  }
+
   // ---- 3. 验证 / 修复闭环 ----
   let mut verify_report = "未启用自动验证。"
   let mut verify_ok = true
@@ -171,6 +191,10 @@ pub async fn run_pipeline(
       let mut round = 0
       let mut done = false
       while !done && round <= opts.max_fix_rounds {
+        if should_stop() {
+          on_done(Ok(""))
+          return
+        }
         round = round + 1
         on_stage("验证", "第 \{round} 轮 · \{vplan.kind()}")
         let results = @verify.run_plan(vplan)
@@ -190,6 +214,7 @@ pub async fn run_pipeline(
             cfg,
             fixer_system,
             fix_prompt,
+            history~,
             on_delta~,
             on_reasoning~,
             on_tool~,
@@ -210,6 +235,11 @@ pub async fn run_pipeline(
     }
   }
 
+  if should_stop() {
+    on_done(Ok(""))
+    return
+  }
+
   // ---- 4. 审查 ----
   on_stage("审查", "检查实现、验证结果与交付风险")
   let verify_line = if opts.verify {
@@ -227,6 +257,7 @@ pub async fn run_pipeline(
     cfg,
     reviewer_system,
     review_prompt,
+    history~,
     on_delta~,
     on_reasoning~,
     on_tool~,

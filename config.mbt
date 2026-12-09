@@ -10,7 +10,7 @@ pub fn Config::make(api_key : String, base_url : String, model : String) -> Conf
   { api_key, base_url, model }
 }
 
-pub enum Msg {
+pub(all) enum Msg {
   System(String)
   User(String)
   /// 多模态用户消息：文本 + 图片附件（mime, base64），OpenAI vision 格式直发

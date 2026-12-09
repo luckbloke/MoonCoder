@@ -1,4 +1,4 @@
-// The agent loop: talk to the provider, execute tool calls, iterate.
+﻿// The agent loop: talk to the provider, execute tool calls, iterate.
 
 let system_prompt : String =
   #|你是 mooncoder，一个运行在用户 Windows 机器上的编码 agent。
@@ -8,6 +8,7 @@ let system_prompt : String =
   #|只有复杂任务，或确实需要本机文件事实时，才使用工具并分步执行。
   #|优先用工具获取事实而不是猜测；如果某个命令失败，换用 Windows 语法重试，不要反复尝试 Unix 命令。
   #|你可以直接查看用户随消息发送的图片附件（多模态）；不要用工具读取图片文件。
+  #|用户可能附加 Office 文档（.docx/.xlsx/.pptx）：用 read_office_document 工具（参数 path=完整路径）提取其文本内容，只读、无需确认。
 
 /// 轻量对话系统提示：用于问候 / 致谢 / 闲聊等无需工具或规划的场景。
 /// 关键约束是「不要调用任何工具」——避免模型对一句「你好」也去遍历代码库。
@@ -203,6 +204,7 @@ pub fn run_once_sync(cfg : Config, user_input : String) -> Result[String, String
 pub async fn run_once_stream_with_callback(
   cfg : Config,
   prompt : String,
+  history~ : Array[Msg] = [],
   on_delta~ : (String) -> Unit,
   on_reasoning~ : (String) -> Unit = _ => (),
   on_tool~ : (String, String) -> Unit = default_on_tool,
@@ -216,6 +218,12 @@ pub async fn run_once_stream_with_callback(
   image_paths~ : Array[String] = [],
 ) -> Unit {
   log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 (system=\{system.length()}) image_paths=\{image_paths.length()} ===")
+  // 停止优先：用户已点「停止」时不再发起任何请求，直接以空内容结束。
+  if should_stop() {
+    log_append("提交前已请求停止，跳过本次请求")
+    on_done(Ok(""))
+    return
+  }
   // 多模态：图片附件读字节 → base64 → data URL（后台任务中执行，不阻塞 UI）
   let images : Array[(String, String)] = []
   for p in image_paths {
@@ -244,10 +252,15 @@ pub async fn run_once_stream_with_callback(
       None => log_append("图片附件读取失败: \{p}")
     }
   }
-  let messages : Array[Msg] = if images.length() > 0 {
-    [Msg::System(system), Msg::UserMultimodal(prompt, images)]
+  let messages : Array[Msg] = [Msg::System(system)]
+  // 会话历史（多轮上下文）：放在 system 之后、当前用户消息之前。
+  for h in history {
+    messages.push(h)
+  }
+  if images.length() > 0 {
+    messages.push(Msg::UserMultimodal(prompt, images))
   } else {
-    [Msg::System(system), Msg::User(prompt)]
+    messages.push(Msg::User(prompt))
   }
   let working : Array[Msg] = messages.copy()
   let mut round = 0
@@ -371,6 +384,7 @@ pub async fn run_once_stream_with_callback(
 pub async fn run_chat_stream_with_callback(
   cfg : Config,
   prompt : String,
+  history~ : Array[Msg] = [],
   on_delta~ : (String) -> Unit,
   on_reasoning~ : (String) -> Unit = _ => (),
   on_done~ : (Result[String, String]) -> Unit,
@@ -379,6 +393,12 @@ pub async fn run_chat_stream_with_callback(
   image_paths~ : Array[String] = [],
 ) -> Unit {
   log_append("=== 轻量对话: model=\{cfg.model} prompt \{prompt.length()} 字符 ===")
+  // 停止优先：用户已点「停止」时不再发起请求。
+  if should_stop() {
+    log_append("轻量对话提交前已请求停止，跳过请求")
+    on_done(Ok(""))
+    return
+  }
   // 多模态：图片附件读字节 → base64 → data URL（与工具路径同机制）
   let images : Array[(String, String)] = []
   for p in image_paths {
@@ -408,9 +428,9 @@ pub async fn run_chat_stream_with_callback(
     }
   }
   let body = if images.length() > 0 {
-    encode_chat_request_multimodal(cfg, prompt, images, system~)
+    encode_chat_request_multimodal(cfg, prompt, images, history~, system~)
   } else {
-    encode_chat_request(cfg, prompt, system~)
+    encode_chat_request(cfg, prompt, history~, system~)
   }
   let mut result : Result[String, String] = Err("网络错误")
   let mut failed = false
@@ -808,30 +828,120 @@ pub fn is_transient_error(e : String) -> Bool {
   lower.contains("连接被拒绝")
 }
 
-/// 轻量对话请求：单轮 system + user，不带 tools 字段，模型无从发起工具调用。
+///|
+/// 从会话历史构建请求上下文（多轮对话）。
+/// - 只保留 user / ai 文本，跳过系统提示与空内容；
+/// - 从最近往前累计，最多 `max_msgs` 条、`max_chars` 个 UTF-16 单元；
+///   超长单条会截断，但始终至少保留最近一条；
+/// - 返回按时间顺序（旧 → 新）排列的消息数组。
+pub fn build_history_msgs(
+  entries : Array[(String, String)],
+  max_msgs~ : Int = 20,
+  max_chars~ : Int = 12000,
+) -> Array[Msg] {
+  let mut start = entries.length()
+  let mut chars = 0
+  let mut count = 0
+  while start > 0 && count < max_msgs {
+    let (role, text) = entries[start - 1]
+    if (role == "user" || role == "ai") && text != "" {
+      let n = text.length()
+      if count > 0 && chars + n > max_chars {
+        break
+      }
+      chars += n
+      count += 1
+    }
+    start -= 1
+  }
+  let out : Array[Msg] = []
+  for i in start..<entries.length() {
+    let (role, text) = entries[i]
+    if text == "" {
+      continue
+    }
+    let clipped = if text.length() > max_chars {
+      js_substr(text, 0, max_chars) + "…（历史内容已截断）"
+    } else {
+      text
+    }
+    if role == "user" {
+      out.push(Msg::User(clipped))
+    } else if role == "ai" {
+      out.push(Msg::Assistant(clipped))
+    }
+  }
+  out
+}
+
+/// 轻量对话请求：system + 会话历史 + 当前 user，不带 tools 字段，
+/// 模型无从发起工具调用，但能读到前几轮上下文。
 fn encode_chat_request(
   cfg : Config,
   prompt : String,
-  system~ : String = chat_system_prompt,
-) -> String {
-  "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
-  "{\"role\":\"system\",\"content\":" + json_escape(system) + "}," +
-  "{\"role\":\"user\",\"content\":" + json_escape(prompt) + "}]}"
-}
-
-///|
-/// 轻量对话多模态请求：user content 为数组（text + image_url data URL）。
-fn encode_chat_request_multimodal(
-  cfg : Config,
-  prompt : String,
-  images : Array[(String, String)],
+  history~ : Array[Msg] = [],
   system~ : String = chat_system_prompt,
 ) -> String {
   let buf = StringBuilder()
   buf.write_string(
     "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
-    "{\"role\":\"system\",\"content\":" + json_escape(system) + "}," +
-    "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":" +
+    "{\"role\":\"system\",\"content\":" + json_escape(system) + "}",
+  )
+  for m in history {
+    match m {
+      Msg::User(s) =>
+        buf.write_string(
+          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
+        )
+      Msg::UserMultimodal(s, _) =>
+        buf.write_string(
+          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
+        )
+      Msg::Assistant(s) =>
+        buf.write_string(
+          ",{\"role\":\"assistant\",\"content\":" + json_escape(s) + "}",
+        )
+      _ => ()
+    }
+  }
+  buf.write_string(",{\"role\":\"user\",\"content\":" + json_escape(prompt) + "}]}")
+  buf.to_string()
+}
+
+///|
+/// 轻量对话多模态请求：user content 为数组（text + image_url data URL），
+/// 历史轮次以纯文本形式前置。
+fn encode_chat_request_multimodal(
+  cfg : Config,
+  prompt : String,
+  images : Array[(String, String)],
+  history~ : Array[Msg] = [],
+  system~ : String = chat_system_prompt,
+) -> String {
+  let buf = StringBuilder()
+  buf.write_string(
+    "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
+    "{\"role\":\"system\",\"content\":" + json_escape(system) + "}",
+  )
+  for m in history {
+    match m {
+      Msg::User(s) =>
+        buf.write_string(
+          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
+        )
+      Msg::UserMultimodal(s, _) =>
+        buf.write_string(
+          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
+        )
+      Msg::Assistant(s) =>
+        buf.write_string(
+          ",{\"role\":\"assistant\",\"content\":" + json_escape(s) + "}",
+        )
+      _ => ()
+    }
+  }
+  buf.write_string(
+    ",{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":" +
     json_escape(prompt) + "}",
   )
   for _i, img in images {
@@ -1044,4 +1154,9 @@ fn strip_wrap_quotes(s : String) -> String {
     t = t.substring(start=1, end=t.length() - 1).trim().to_owned()
   }
   t
+}
+
+///| 诊断辅助：直接调用 Office 提取实现（encdebug 自测用）。
+pub async fn test_office_extract(path : String) -> String {
+  read_office_document_impl(path)
 }

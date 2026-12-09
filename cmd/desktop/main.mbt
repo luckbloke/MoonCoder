@@ -843,7 +843,16 @@ fn desktop_load_sessions() -> (Array[Session], Int) {
                               Some(@json.String(s)) => text = s
                               _ => ()
                             }
-                            msgs.push(desktop_msg(role, text))
+                            let mut agent = ""
+                            match mm.get("agent") {
+                              Some(@json.String(s)) => agent = s
+                              _ => ()
+                            }
+                            if agent != "" {
+                              msgs.push(desktop_agent_msg(agent, text))
+                            } else {
+                              msgs.push(desktop_msg(role, text))
+                            }
                           }
                           _ => ()
                         }
@@ -896,6 +905,10 @@ fn desktop_save_sessions(sessions : Array[Session], active : Int) -> Unit {
       sb.write_string(@mooncoder.json_escape(m.role))
       sb.write_string(",\"text\":")
       sb.write_string(@mooncoder.json_escape(m.text))
+      if m.agent != "" {
+        sb.write_string(",\"agent\":")
+        sb.write_string(@mooncoder.json_escape(m.agent))
+      }
       sb.write_string("}")
     }
     sb.write_string("]}")
@@ -940,6 +953,7 @@ struct ChatMsg {
   mut show_reasoning : Bool
   tool_log : Array[String] // 工具调用折叠区条目
   mut show_tools : Bool
+  agent : String // 多 Agent 协同时的子 Agent 名称（空 = 普通消息）
 }
 
 ///|
@@ -953,7 +967,15 @@ struct WrapEntry {
 ///|
 /// Full-value ChatMsg constructor with defaults for old persisted data.
 fn desktop_msg(role : String, text : String) -> ChatMsg {
-  { role, text, reasoning: "", show_reasoning: false, tool_log: [], show_tools: true }
+  { role, text, reasoning: "", show_reasoning: false, tool_log: [], show_tools: true, agent: "" }
+}
+
+///|
+/// Message authored by one sub-agent of the collaboration pipeline. The agent
+/// label is rendered above the bubble so each sub-agent transcript can be read
+/// separately (planner / executor / verifier / fixer / reviewer).
+fn desktop_agent_msg(agent : String, text : String) -> ChatMsg {
+  { role: "ai", text, reasoning: "", show_reasoning: false, tool_log: [], show_tools: true, agent }
 }
 
 ///|
@@ -964,6 +986,19 @@ fn desktop_char_count(s : String) -> Int {
     n += 1
   }
   n
+}
+
+///|
+/// 把会话中已完成的 user / ai 消息转换为请求历史（多轮上下文）。
+/// - 跳过 sys 提示与空消息；
+/// - 只保留最近的若干条（默认 20 条 / 12000 字），避免上下文无限增长；
+/// - 单条超长时截断，保证至少带上最近一轮内容。
+fn desktop_history_msgs(msgs : Array[ChatMsg]) -> Array[@mooncoder.Msg] {
+  let entries : Array[(String, String)] = []
+  for m in msgs {
+    entries.push((m.role, m.text))
+  }
+  @mooncoder.build_history_msgs(entries)
 }
 
 ///|
@@ -1033,12 +1068,17 @@ struct AppState {
   sidebar_query : String // 侧栏会话搜索
   sidebar_search_focus : Bool
   attachments : Array[String] // 附件路径列表（不读内容，发送时按类型处理）
+  input_view_row : Int // 输入框可视窗口首行（容器封顶 6 行后跟随光标/滚轮）
+  input_view_manual : Bool // 用户手动滚动过输入视口（暂停自动跟随）
+  input_manual_caret : Int // 手动滚动时的光标位置（光标变化才恢复自动跟随）
 }
 
 ///|
 /// Hit-testable regions + scrollbar geometry produced by the last scene build.
 struct UiLayout {
   input_rect : @primitives.Rect
+  input_track_rect : @primitives.Rect // 输入框滚动条轨道
+  input_thumb_rect : @primitives.Rect // 输入框滚动条 thumb
   input_line_rects : Array[(Int, @primitives.Rect)] // 每行文本命中区（起始偏移, rect）
   msg_line_rects : Array[(Int, Int, Int, @primitives.Rect)] // 消息内容行（msg, start, end, rect）
   send_rect : @primitives.Rect
@@ -1111,6 +1151,8 @@ struct UiLayout {
 fn desktop_default_layout() -> UiLayout {
   UiLayout::{
     input_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
+    input_track_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
+    input_thumb_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
     input_line_rects: [],
     msg_line_rects: [],
     send_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
@@ -1198,6 +1240,7 @@ struct DesktopCtx {
   hover_pos : Ref[(@primitives.Point, Bool)] // last pointer position + inside window
   dropdown_open : Ref[Bool]
   scroll_drag : Ref[Double?] // grab offset inside the thumb while dragging
+  input_scroll_grab : Ref[Double?] // 输入框滚动条 thumb 拖拽（grab 时 thumb 内 y 偏移比例）
   wrap_cache : Ref[Map[String, WrapEntry]]
   cursor_kind : Ref[Int] // 0 arrow, 1 hand, 2 text
   sidebar_open : Ref[Bool]
@@ -2436,6 +2479,8 @@ fn desktop_scene(ctx : DesktopCtx) -> @scene.SceneSnapshot {
   // persist layout for hit-testing before rendering
   ctx.layout.val = UiLayout::{
     input_rect: box_rect,
+    input_track_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    input_thumb_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     input_line_rects: [],
     msg_line_rects: [],
     send_rect,
@@ -2710,10 +2755,14 @@ settings_nav_rects: [],
     }
     let content_height = rows.length().to_double() * LINE_HEIGHT
     // message background + role accent bar (always on the left)
-    let role_label = match msg.role {
-      "user" => "你"
-      "ai" => "mooncoder"
-      _ => ""
+    let role_label = if msg.agent != "" {
+      "◈ 协作 · " + msg.agent
+    } else {
+      match msg.role {
+        "user" => "你"
+        "ai" => "mooncoder"
+        _ => ""
+      }
     }
     match msg_bg {
       Some(bg) => {
@@ -2744,10 +2793,15 @@ settings_nav_rects: [],
               color,
             )
             emit_text(
-              @primitives.Rect::new(content_left + 11.0, top - ROLE_LABEL_H - 2.0, 220.0, ROLE_LABEL_H).unwrap(),
+              @primitives.Rect::new(
+                content_left + 11.0,
+                top - ROLE_LABEL_H - 2.0,
+                (content_right - content_left - 11.0).clamp(min=40.0, max=100000.0),
+                ROLE_LABEL_H,
+              ).unwrap(),
               role_label,
               11.0,
-              theme.dim,
+              if msg.agent != "" { theme.header } else { theme.dim },
             )
           }
         }
@@ -2932,10 +2986,49 @@ settings_nav_rects: [],
   }
   let mut line_start = 0
   let mut li = 0
+  // 输入框容器封顶 6 行：可视窗口（首行号）跟随光标所在行——光标行必须可见，
+  // 超出容器的行不绘制（Bug：长文本溢出容器画到输入区外/状态栏上）。
+  let visible_rows = 6
+  let total_rows = input_lines.length()
+  let max_view = if total_rows > visible_rows { total_rows - visible_rows } else { 0 }
+  let (caret_row0, _) = desktop_caret_loc(state.input, state.input_caret)
+  let mut view = state.input_view_row
+  let mut manual = state.input_view_manual
+  if view > max_view {
+    view = max_view
+  }
+  // 手动滚动后暂停自动跟随；只有光标位置变化（输入/点击/移动光标）才恢复跟随，
+  // 否则向上翻看历史时会被“光标在末尾”立刻拉回底部。
+  if manual && state.input_caret != state.input_manual_caret {
+    manual = false
+  }
+  if !manual {
+    if caret_row0 < view {
+      view = caret_row0
+    }
+    if caret_row0 >= view + visible_rows {
+      view = caret_row0 - visible_rows + 1
+    }
+    if view > max_view {
+      view = max_view
+    }
+  }
+  if view < 0 {
+    view = 0
+  }
+  if view != state.input_view_row || manual != state.input_view_manual {
+    ctx.state.val = { ..state, input_view_row: view, input_view_manual: manual }
+  }
   for line in input_lines {
+    if li < view || li >= view + visible_rows {
+      // 容器裁剪：视口外的行不绘制（命中区也不注册）
+      line_start += line.length() + 1
+      li += 1
+      continue
+    }
     let line_rect = @primitives.Rect::new(
       content_left + 12.0,
-      input_top + 36.0 + att_row_h + li.to_double() * LINE_HEIGHT,
+      input_top + 36.0 + att_row_h + (li - view).to_double() * LINE_HEIGHT,
       (input_w - 24.0).clamp(min=1.0, max=100000.0),
       LINE_HEIGHT,
     ).unwrap()
@@ -2961,7 +3054,7 @@ settings_nav_rects: [],
     line_start += line.length() + 1
     li += 1
   }
-  if state.input == "" {
+  if state.input == "" && view == 0 {
     emit_text(
       @primitives.Rect::new(content_left + 12.0, input_top + 36.0 + att_row_h, input_w - 24.0, 24.0).unwrap(),
       if state.busy { "正在生成回复…" } else { "输入消息，Enter 发送 · Shift+Enter 换行" },
@@ -2971,20 +3064,38 @@ settings_nav_rects: [],
   }
   let l1 = ctx.layout.val
   ctx.layout.val = { ..l1, input_line_rects }
-  // 输入光标：按实际 caret 位置绘制，500ms 闪烁；busy 隐藏
+  // 输入框滚动条（内容超容器封顶时渲染）：轨道 4px @ 容器右缘内侧，
+  // thumb 位置 = 视口在文本内容中的比例；与 transcript 滚动条同款样式。
+  if max_view > 0 {
+    let track_x = content_left + input_w - 8.0
+    let track_top = input_top + 36.0 + att_row_h
+    let track_h = visible_rows.to_double() * LINE_HEIGHT
+    let track_r = @primitives.Rect::new(track_x, track_top, 4.0, track_h).unwrap()
+    let thumb_h = (track_h * visible_rows.to_double() / total_rows.to_double()).clamp(min=16.0, max=track_h)
+    let thumb_y = track_r.top() + (view.to_double() / max_view.to_double()) * (track_h - thumb_h)
+    let thumb_r = @primitives.Rect::new(track_x, thumb_y, 4.0, thumb_h).unwrap()
+    let dragging = ctx.input_scroll_grab.val is Some(_)
+    push_quad(track_r, theme.border)
+    push_quad(thumb_r, if dragging || pt_in(thumb_r, hp0) { theme.header } else { theme.dim })
+    let l2 = ctx.layout.val
+    ctx.layout.val = { ..l2, input_track_rect: track_r, input_thumb_rect: thumb_r }
+  }
+  // 输入光标：按实际 caret 位置绘制，500ms 闪烁；busy 隐藏；视口外不画
   if state.input_focused && !state.busy {
     let (ci, ccol) = desktop_caret_loc(state.input, state.input_caret)
-    let cline = input_lines[ci]
-    let blink_on = ((@mooncoder.js_now_ms() / 500.0) % 2.0) < 1.0
-    if blink_on {
-      let caret_x = content_left + 12.0 + desktop_line_prefix_width(cline, ccol, FONT_SIZE, measured_input)
-      let caret_r = @primitives.Rect::new(
-        caret_x,
-        input_top + 36.0 + att_row_h + ci.to_double() * LINE_HEIGHT + 2.0,
-        2.0,
-        LINE_HEIGHT - 4.0,
-      ).unwrap()
-      push_quad(caret_r, theme.accent)
+    if ci >= view && ci < view + visible_rows {
+      let cline = input_lines[ci]
+      let blink_on = ((@mooncoder.js_now_ms() / 500.0) % 2.0) < 1.0
+      if blink_on {
+        let caret_x = content_left + 12.0 + desktop_line_prefix_width(cline, ccol, FONT_SIZE, measured_input)
+        let caret_r = @primitives.Rect::new(
+          caret_x,
+          input_top + 36.0 + att_row_h + (ci - view).to_double() * LINE_HEIGHT + 2.0,
+          2.0,
+          LINE_HEIGHT - 4.0,
+        ).unwrap()
+        push_quad(caret_r, theme.accent)
+      }
     }
   }
   // send button: idle+input = 发送（accent）；当前会话生成中 = ⏹ 停止（danger）；
@@ -5353,6 +5464,9 @@ fn desktop_att_kind(path : String) -> Int {
     e == ".bmp" || e == ".webp" || e == ".ico" {
     return 1
   }
+  if e == ".docx" || e == ".xlsx" || e == ".pptx" {
+    return 3
+  }
   if e == ".txt" || e == ".md" || e == ".py" || e == ".js" ||
     e == ".ts" || e == ".json" || e == ".c" || e == ".h" ||
     e == ".cpp" || e == ".mbt" || e == ".yaml" || e == ".yml" ||
@@ -5370,6 +5484,7 @@ fn desktop_att_tag(kind : Int) -> String {
   match kind {
     0 => "[T]"
     1 => "[I]"
+    3 => "[O]"
     _ => "[B]"
   }
 }
@@ -5453,6 +5568,10 @@ fn desktop_attachments_prompt(atts : Array[String]) -> String {
       sb.write_string("[附件: \{name}]\n\{content}\n\n")
     } else if kind == 1 {
       sb.write_string("[图片: \{name} 已随消息提供（多模态）]\n\n")
+    } else if kind == 3 {
+      sb.write_string(
+        "[Office 文档: \{a}]（agent 可用 read_office_document 工具读取内容）\n\n",
+      )
     } else {
       sb.write_string(
         "[二进制文件: \{a}]（二进制文件，无法直接查看内容；不要读取该文件。如需相关信息请直接询问用户）\n\n",
@@ -6037,9 +6156,15 @@ fn desktop_close_settings(ctx : DesktopCtx, save : Bool) -> Unit {
       models.push(model)
     }
     let theme = desktop_ascii_lower(sd.theme)
-    // 工作目录应用 + 持久化
+    // 工作目录应用 + 持久化（空 / "." / 盘符根目录 → 回落到 exe 目录，
+    // 避免工作区列出整盘根部的系统文件）
     let wd = sd.workdir.trim().to_owned()
-    let wd2 = if wd == "" { "." } else { wd }
+    let wd2 = if wd == "" || wd == "." || desktop_is_drive_root(wd) ||
+      !@mooncoder.js_path_exists(wd) {
+      ctx.exe_dir
+    } else {
+      wd
+    }
     @mooncoder.set_tool_cwd(wd2)
     ctx.workspace_path.val = wd2
     desktop_refresh_workspace(ctx)
@@ -7122,8 +7247,23 @@ fn desktop_handle_command(ctx : DesktopCtx, line : String) -> Bool {
   true
 }
 
-/// Multi-agent submission: planner → executor → verify/fix → reviewer, all
-/// streamed into one AI message with stage banners.
+///|
+/// Human-readable sub-agent name for a pipeline stage.
+fn desktop_collab_agent_label(stage : String) -> String {
+  match stage {
+    "规划" => "规划者"
+    "执行" => "执行者"
+    "验证" => "验证者"
+    "修复" => "修复者"
+    "审查" => "审查者"
+    _ => stage
+  }
+}
+
+///|
+/// Multi-agent submission: planner → executor → verify/fix → reviewer.
+/// Each stage streams into its own sub-agent message so the transcript of every
+/// sub-agent (text, reasoning, tool calls) stays independently viewable.
 async fn desktop_run_multi_agent(
   ctx : DesktopCtx,
   config : @mooncoder.Config,
@@ -7132,18 +7272,39 @@ async fn desktop_run_multi_agent(
   origin_is_active~ : () -> Bool,
   origin_stop~ : () -> Bool,
   origin_msgs : Array[ChatMsg],
+  history : Array[@mooncoder.Msg],
   task_session_id : Int,
 ) -> Unit {
-  origin_msgs.push(desktop_msg("ai", ""))
-  let idx = origin_msgs.length() - 1
+  let stage_idx = Ref(-1)
   let got_output = Ref(false)
-  let append = fn(s : String) {
+  // 每个阶段开启一条独立的子 Agent 消息，便于单独查看该 Agent 的完整对话。
+  let begin_stage = fn(name : String, desc : String) {
     if !origin_alive() {
+      return
+    }
+    if stage_idx.val >= 0 {
+      let prev = origin_msgs[stage_idx.val]
+      if prev.text == "" && prev.reasoning == "" && prev.tool_log.length() == 0 {
+        prev.text = "（本阶段无输出）"
+      }
+    }
+    let label = desktop_collab_agent_label(name)
+    let title = if desc == "" { label } else { label + " · " + desc }
+    origin_msgs.push(desktop_agent_msg(title, ""))
+    stage_idx.val = origin_msgs.length() - 1
+    got_output.val = false
+    desktop_persist_sessions_throttled(ctx)
+    if origin_is_active() {
+      desktop_repaint(ctx)
+    }
+  }
+  let append = fn(s : String) {
+    if !origin_alive() || stage_idx.val < 0 {
       return
     }
     if s != "" {
       got_output.val = true
-      let m = origin_msgs[idx]
+      let m = origin_msgs[stage_idx.val]
       m.text = m.text + s
       desktop_persist_sessions_throttled(ctx)
       if origin_is_active() {
@@ -7154,15 +7315,16 @@ async fn desktop_run_multi_agent(
   @orchestrator.run_pipeline(
     config,
     prompt,
+    history~,
     @orchestrator.PipelineOptions::make(ctx.ui.val.auto_verify, 2),
     should_stop=origin_stop,
     on_stage=fn(name, desc) {
-      append("\n\n━━ " + name + " · " + desc + " ━━\n")
+      begin_stage(name, desc)
     },
     on_delta=fn(s) { append(s) },
     on_reasoning=fn(s) {
-      if !origin_alive() { return }
-      let m = origin_msgs[idx]
+      if !origin_alive() || stage_idx.val < 0 { return }
+      let m = origin_msgs[stage_idx.val]
       m.reasoning = m.reasoning + s
       if !got_output.val {
         m.show_reasoning = true
@@ -7171,45 +7333,79 @@ async fn desktop_run_multi_agent(
       desktop_repaint(ctx)
     },
     on_tool=fn(name, args) {
-      if !origin_alive() { return }
+      if !origin_alive() || stage_idx.val < 0 { return }
       let mut a = args
       if a.length() > 60 {
         a = @mooncoder.js_substr(a, 0, 60) + "…"
       }
-      origin_msgs[idx].tool_log.push("[协同] \{name} \{a}")
+      origin_msgs[stage_idx.val].tool_log.push("[调用] \{name} \{a}")
       desktop_repaint(ctx)
     },
     on_tool_result=fn(result) {
-      if !origin_alive() { return }
+      if !origin_alive() || stage_idx.val < 0 { return }
       let mut r = result
       if r.length() > 200 {
         r = @mooncoder.js_substr(r, 0, 200) + "…"
       }
-      origin_msgs[idx].tool_log.push("[完成] \{r}")
+      origin_msgs[stage_idx.val].tool_log.push("[完成] \{r}")
       desktop_persist_sessions_throttled(ctx)
       desktop_repaint(ctx)
     },
     on_done=fn(result) {
       let alive = origin_alive()
+      let stopped = origin_stop()
       match result {
         Ok(reply) => {
           if !got_output.val && alive {
-            origin_msgs[idx].text = if reply == "" {
+            let placeholder = if stopped {
+              "（已停止，无文本输出）"
+            } else if reply == "" {
               "（协作流程结束，无文本输出）"
             } else {
               reply
             }
+            if stage_idx.val >= 0 {
+              origin_msgs[stage_idx.val].text = placeholder
+            } else {
+              origin_msgs.push(desktop_agent_msg("协作", placeholder))
+            }
           }
-          @mooncoder.log_append("collab done ok=true")
+          @mooncoder.log_append("collab done ok=true stopped=\{stopped}")
         }
         Err(err) => {
-          append("\n\n（协作失败：\{err}）")
-          ctx.state.val.msgs.push(desktop_msg("sys", "协作失败: \{err}"))
-          @mooncoder.log_append("多 Agent 协作失败: \{err}")
-          @mooncoder.log_append("collab done ok=false")
+          if stopped {
+            // 用户主动停止不是失败：保留已收内容，只追加停止说明，不弹失败提示。
+            if stage_idx.val >= 0 {
+              append("\n\n⏹ 已停止（保留以上已收内容）")
+            }
+            if alive {
+              origin_msgs.push(desktop_msg("sys", "已停止当前协作任务。"))
+            }
+            @mooncoder.log_append("collab stopped")
+          } else {
+            append("\n\n（协作失败：\{err}）")
+            if alive {
+              origin_msgs.push(desktop_msg("sys", "协作失败: \{err}"))
+            }
+            @mooncoder.log_append("多 Agent 协作失败: \{err}")
+            @mooncoder.log_append("collab done ok=false")
+          }
         }
       }
-      ctx.state.val = { ..ctx.state.val, busy: false }
+      // 关键修复：协作 pipeline 结束后（成功 / 失败 / 停止）必须清掉发起会话的
+      // generating 与 stop_requested。否则发送按钮一直显示「⏹ 停止」、状态栏
+      // 一直「生成中」，用户点停止也没有任务可响应，界面卡在生成态。
+      let st = ctx.state.val
+      for s in st.sessions {
+        if s.id == task_session_id {
+          s.generating = false
+          s.stop_requested = false
+        }
+      }
+      ctx.state.val = {
+        ..ctx.state.val,
+        busy: desktop_active_generating(ctx.state.val),
+      }
       desktop_persist_sessions(ctx)
       desktop_repaint(ctx)
     },
@@ -7276,8 +7472,15 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
     busy_started: @mooncoder.js_now_ms(),
     notice: "",
     scroll: 0,
+    input_view_row: 0,
+    input_view_manual: false,
+    input_manual_caret: 0,
   }
   ctx.last_timer_sec.val = -1
+  // 会话历史（多轮上下文）：必须在写入本轮 user 消息之前快照，
+  // 否则历史里会重复包含当前 prompt。
+  let history = desktop_history_msgs(st0.sessions[st0.active_session].msgs)
+  @mooncoder.log_append("会话历史: \{history.length()} 条（已带上多轮上下文）")
   // 写入发起会话的 msgs（捕获数组引用：切走后任务继续写回原会话）
   let origin_msgs = st0.sessions[st0.active_session].msgs
   origin_msgs.push(desktop_msg("user", full_prompt))
@@ -7400,7 +7603,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
         let is_small_talk = @mooncoder.looks_like_small_talk(prompt)
         let need_work = @mooncoder.needs_tool_work(prompt)
         if ctx.ui.val.multi_agent && need_work && !is_small_talk {
-          desktop_run_multi_agent(ctx, config, prompt, origin_alive~, origin_is_active~, origin_stop=origin_stop_requested, origin_msgs, task_session_id)
+          desktop_run_multi_agent(ctx, config, prompt, origin_alive~, origin_is_active~, origin_stop=origin_stop_requested, origin_msgs, history, task_session_id)
         } else {
         // A live (empty) AI message is appended immediately into the ORIGIN
         // session's msgs (captured array ref) — switching away never breaks it.
@@ -7517,6 +7720,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
           @mooncoder.run_chat_stream_with_callback(
             config,
             prompt,
+            history~,
             on_delta~,
             on_done~,
             should_stop=origin_stop_requested,
@@ -7527,6 +7731,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
           @mooncoder.run_chat_stream_with_callback(
             config,
             prompt,
+            history~,
             on_delta~,
             on_done~,
             system=@mooncoder.simple_system_prompt,
@@ -7561,6 +7766,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
           @mooncoder.run_once_stream_with_callback(
             config,
             prompt,
+            history~,
             on_delta~,
             on_reasoning~,
             on_tool~,
@@ -7741,6 +7947,36 @@ fn desktop_handle_pointer(
     ctx.settings_open.val
   // scrollbar dragging: movement while the button is held inside a drag
   if kind == 7 {
+    // 输入框滚动条拖拽：指针移动时按 grab 偏移换算视口首行
+    if ctx.input_scroll_grab.val is Some(grab) {
+      let total = desktop_split_lines(ctx.state.val.input).length()
+      let visible = 6
+      let max_view = if total > visible { total - visible } else { 0 }
+      let track_top = l.input_track_rect.top()
+      let track_h = l.input_track_rect.size().height()
+      let thumb_h = (track_h * visible.to_double() / total.to_double()).clamp(
+        min=16.0,
+        max=track_h,
+      )
+      if max_view > 0 && track_h > thumb_h {
+        let ratio = ((position.y() - track_top - grab) / (track_h - thumb_h)).clamp(
+          min=0.0,
+          max=1.0,
+        )
+        let target = (ratio * max_view.to_double()).to_int()
+        if target != ctx.state.val.input_view_row {
+          ctx.state.val = {
+            ..ctx.state.val,
+            input_view_row: target,
+            input_view_manual: true,
+            input_manual_caret: ctx.state.val.input_caret,
+          }
+          ctx.dirty.val = true
+        }
+      }
+      desktop_update_cursor(ctx)
+      return
+    }
     if ctx.settings_drag.val {
       // 设置字段拖选：按位置更新 caret（anchor 保持），高亮随之可见
       let sd = ctx.settings.val
@@ -7798,6 +8034,55 @@ fn desktop_handle_pointer(
         req.decision.val = 2
       } else if pt_in(l.confirm_deny_rect, position) {
         req.decision.val = 3
+      }
+      ctx.dirty.val = true
+      desktop_update_cursor(ctx)
+      return
+    }
+    // -0.6 输入框滚动条：thumb 拖拽 / 轨道点击（内容超封顶时）
+    // 轨道只有 4px 宽，命中区向左右各放宽 6px，方便鼠标抓住拖动。
+    let inp_track_hit = @primitives.Rect::new(
+      l.input_track_rect.left() - 6.0,
+      l.input_track_rect.top(),
+      l.input_track_rect.size().width() + 12.0,
+      l.input_track_rect.size().height(),
+    ).unwrap()
+    let inp_thumb_hit = @primitives.Rect::new(
+      inp_track_hit.left(),
+      l.input_thumb_rect.top() - 2.0,
+      inp_track_hit.size().width(),
+      (l.input_thumb_rect.size().height() + 4.0).clamp(min=1.0, max=100000.0),
+    ).unwrap()
+    let inp_scroll_active = l.input_track_rect.size().height() > 0.0 &&
+      !ctx.settings_open.val &&
+      !ctx.help_open.val &&
+      !ctx.exit_confirm_open.val &&
+      ctx.delete_gen_pending.val < 0
+    if inp_scroll_active && pt_in(inp_thumb_hit, position) {
+      // 抓住 thumb：记录 grab 偏移（指针相对 thumb 顶部的行比例）
+      let track_h = l.input_track_rect.size().height()
+      let total = desktop_split_lines(ctx.state.val.input).length()
+      let visible = 6
+      let thumb_h = (track_h * visible.to_double() / total.to_double()).clamp(min=16.0, max=track_h)
+      let grab_ratio = ((position.y() - l.input_thumb_rect.top()) / thumb_h).clamp(min=0.0, max=1.0)
+      ctx.input_scroll_grab.val = Some(grab_ratio)
+      ctx.dirty.val = true
+      desktop_update_cursor(ctx)
+      return
+    }
+    if inp_scroll_active && pt_in(inp_track_hit, position) {
+      // 轨道点击：视口跳到点击位置
+      let track_top = l.input_track_rect.top()
+      let track_h = l.input_track_rect.size().height()
+      let total = desktop_split_lines(ctx.state.val.input).length()
+      let visible = 6
+      let max_view = if total > visible { total - visible } else { 0 }
+      let ratio = ((position.y() - track_top) / track_h).clamp(min=0.0, max=1.0)
+      ctx.state.val = {
+        ..ctx.state.val,
+        input_view_row: (ratio * max_view.to_double()).to_int(),
+        input_view_manual: true,
+        input_manual_caret: ctx.state.val.input_caret,
       }
       ctx.dirty.val = true
       desktop_update_cursor(ctx)
@@ -8215,6 +8500,10 @@ fn desktop_handle_pointer(
     ctx.dirty.val = true
   }
   if kind == 9 {
+    if ctx.input_scroll_grab.val is Some(_) {
+      ctx.input_scroll_grab.val = None
+      ctx.dirty.val = true
+    }
     if ctx.input_drag.val {
       ctx.input_drag.val = false
       ctx.dirty.val = true
@@ -8356,6 +8645,26 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             let max_side = (ctx.state.val.sessions.length() - visible_rows).clamp(min=0, max=10000)
             ctx.sidebar_scroll.val = (ctx.sidebar_scroll.val + notches).clamp(min=0, max=max_side)
             ctx.dirty.val = true
+          } else if position.y() > ctx.state.val.height - STATUS_H - desktop_input_height(ctx.state.val) - 8.0 &&
+            position.x() >= MARGIN + (if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }) &&
+            position.x() < ctx.state.val.width - MARGIN - (if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }) {
+            // 输入视口滚动（悬停优先）：指针在输入框容器内即滚动输入文本视口，
+            // 无论是否聚焦（Bug：旧条件要求聚焦，悬停未聚焦时滚轮无效）。
+            // 前推 = 看更早的行；无溢出内容时此分支为空操作（不抢 transcript）。
+            let total = desktop_split_lines(ctx.state.val.input).length()
+            let visible = 6
+            let max_view = if total > visible { total - visible } else { 0 }
+            let new_view = (ctx.state.val.input_view_row - notches).clamp(min=0, max=max_view)
+            let old_view = ctx.state.val.input_view_row
+            if new_view != old_view {
+              ctx.state.val = {
+                ..ctx.state.val,
+                input_view_row: new_view,
+                input_view_manual: true,
+                input_manual_caret: ctx.state.val.input_caret,
+              }
+              ctx.dirty.val = true
+            }
           } else if notches != 0 {
             let before = ctx.state.val.scroll
             ctx.state.val = {
@@ -8446,7 +8755,12 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
               // 持久化统一由「保存设置」完成，取消不落盘可回滚。
               let sd = ctx.settings.val
               let wd = sd.workdir.trim().to_owned()
-              let wd2 = if wd == "" { "." } else { wd }
+              let wd2 = if wd == "" || wd == "." || desktop_is_drive_root(wd) ||
+                !@mooncoder.js_path_exists(wd) {
+                ctx.exe_dir
+              } else {
+                wd
+              }
               @mooncoder.set_tool_cwd(wd2)
               ctx.workspace_path.val = wd2
               desktop_refresh_workspace(ctx)
@@ -8772,6 +9086,9 @@ async fn main {
         sidebar_query: "",
         sidebar_search_focus: false,
         attachments: [],
+        input_view_row: 0,
+        input_view_manual: false,
+        input_manual_caret: 0,
       },
     ),
     dirty: Ref(true),
@@ -8815,11 +9132,14 @@ async fn main {
     last_session_save: Ref(0.0),
     settings_drag: Ref(false),
     delete_gen_pending: Ref(-1),
+    input_scroll_grab: Ref(None),
     desktop_bg_hint_shown: Ref(false),
     tg: None,
   }
   // 恢复持久化的工作目录（影响 run_command / list_dir 的 cwd）
-  if prefs.workdir != "" && prefs.workdir != "." && @mooncoder.js_path_exists(prefs.workdir) {
+  if prefs.workdir != "" && prefs.workdir != "." &&
+    !desktop_is_drive_root(prefs.workdir) &&
+    @mooncoder.js_path_exists(prefs.workdir) {
     @mooncoder.set_tool_cwd(prefs.workdir)
     ctx.workspace_path.val = prefs.workdir
   } else if ctx.workspace_path.val != "" && ctx.workspace_path.val != "." {
@@ -8827,6 +9147,14 @@ async fn main {
     // list_dir、插件扫描与工作区面板保持一致。
     @mooncoder.set_tool_cwd(ctx.workspace_path.val)
   }
+  // 诊断日志：工作区最终取值与列目录来源（排查「列出盘符根目录」问题）。
+  let ws_listing = @mooncoder.list_dir_public(ctx.workspace_path.val)
+  @mooncoder.log_append(
+    "工作区初始化: proc_cwd=\{proc_cwd} raw=\{raw_cwd} resolved=\{ctx.workspace_path.val} tool_cwd=\{@mooncoder.tool_cwd()} exe=\{exe_dir}",
+  )
+  @mooncoder.log_append(
+    "工作区列表: " + @mooncoder.js_substr(ws_listing.replace(old="\n", new="|"), 0, 160),
+  )
   // 发现插件并把启用的插件工具注入核心工具表
   desktop_reload_plugins(ctx)
   // Register the external event loop before any real async work starts,

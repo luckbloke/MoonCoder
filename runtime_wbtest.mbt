@@ -27,8 +27,11 @@ test "plugin tool dispatch through execute_tool" {
   )
   println("plugin out=[" + out + "]")
   assert_true(out.contains("hello-plugin"))
-  // 内置工具仍然可用
-  let exists = execute_tool(ToolCall::make("t2", "path_exists", "{\"path\":\"moon.mod\"}"))
+  // 内置工具仍然可用（显式传入 cwd，避免与其它白盒测试的 tool_cwd 互相干扰）
+  let exists = execute_tool(
+    ToolCall::make("t2", "path_exists", "{\"path\":\"moon.mod\"}"),
+    workdir=js_get_cwd(),
+  )
   assert_eq(exists, "true")
   set_plugin_tools([])
 }

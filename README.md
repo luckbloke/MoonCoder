@@ -1,15 +1,16 @@
 # mooncoder
 
-用 [MoonBit](https://www.moonbitlang.com) 编写的 AI Agent 桌面客户端 —— DeepSeek Harness 风格聊天界面的 MoonBit 原生实现。
+用 [MoonBit](https://www.moonbitlang.com) 编写的 AI Agent 客户端 —— DeepSeek Harness 风格聊天界面的 MoonBit 原生实现，附带同内核的命令行版本。
 
 - **agent 循环**：多轮工具调用（list_dir / read_file / write_file / path_exists / run_command），危险操作弹窗授权
+- **命令行版**：`cmd/cli`（`mooncoder-cli.exe`）——彩色流式界面、中文输入（UTF-16 控制台）、多轮上下文与斜杠命令
 - **插件系统**：`plugins/<name>/plugin.json` 声明式接入自定义工具，支持启停、重扫与示例脚手架（见 [docs/PLUGINS.md](docs/PLUGINS.md)）
 - **多 Agent 协同**：规划 → 执行 → 验证/修复 → 审查，各阶段独立系统提示，流式展示
 - **测试验证闭环**：自动识别 MoonBit / Node / Rust / Go / Python / CMake 等项目，运行构建与测试，失败回灌执行者自动修复；`/verify` 可手动触发
 - **流式输出**：SSE 增量解析，思考链（reasoning）与正文实时显示，可折叠
 - **provider**：OpenAI 兼容端点（默认智谱 GLM，可配置任意厂商），网络错误自动重试
 - **桌面 UI**：gpui.mbt（win32-d3d11），会话侧栏 / 工作区面板 / 模型管理 / 5 套配色主题 / IME 跟随
-- **能力服务**：MCP stdio（`--mcp`）与 HTTP JSON-RPC（`--serve [port]`）
+- **能力服务**：MCP stdio（`--mcp`）与 HTTP JSON-RPC（`--serve [port]`，默认要求 token 鉴权）
 
 ## 构建
 
@@ -20,11 +21,30 @@ $env:MOON_HOME = "<工具链目录>"        # 含 bin/ 与 lib/
 $env:PATH   = "$env:MOON_HOME\bin;$env:PATH"
 $env:TMP    = "<可写临时目录>"; $env:TEMP = $env:TMP
 
+# 调试构建（体积大，约 4.3MB，便于排查）
 moon build --target native cmd/desktop
+moon build --target native cmd/cli
+
+# 发布构建（优化 + 去死代码，桌面端约 2.7MB）
+moon build --target native --release cmd/desktop
+moon build --target native --release cmd/cli
 ```
 
-产物：`_build\native\debug\build\cmd\desktop\desktop.exe`
-（可选后处理：`scripts\finalize-desktop.ps1` 去控制台窗口 + 嵌入图标）
+一键发布（构建 + 桌面子系统/图标 + CLI 图标，推荐）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
+# 需要调试版时： -Profile debug
+```
+
+产物：
+
+- `_build\native\<profile>\build\cmd\desktop\desktop.exe`（发布前由 `scripts\finalize-desktop.ps1` 去控制台窗口 + 嵌入图标）
+- `_build\native\<profile>\build\cmd\cli\cli.exe` → `dist\mooncoder-cli.exe`，必须再用 `scripts\set-exe-icon.py embed` 嵌入图标（`package.ps1` 已包含）
+
+> `dist` 中的体积差异来自构建档位，不是功能删减：debug 桌面端约 4.3MB，release 约 2.7MB（`.text` 由约 4.0MB 降到 2.3MB）。
+>
+> `package.ps1` 会先跑 `moon check --target native`，**警告数不为 0 直接失败**（当前基线 0 warning / 0 error）。
 
 ## 配置
 
@@ -42,22 +62,101 @@ moon build --target native cmd/desktop
   ],
   "workdir": "",
   "permissions": { "dangerous": ["run_command", "write_file"] },
-  "collaboration": { "multi_agent": false, "auto_verify": true },
+  "collaboration": { "multi_agent": false, "auto_verify": true, "executors": 4, "max_fix_rounds": 2, "planner_tool_rounds": 8, "tool_rounds": 24 },
+  "context": { "auto_compress": true, "threshold": 16000, "keep_recent": 8, "summary_cap": 4000, "recent_msgs": 20, "recent_chars": 10000 },
   "plugins": { "disabled": [] }
 }
 ```
 
+`collaboration.planner_tool_rounds` / `tool_rounds` 设为 `0` 表示不限制工具轮次。
+
+## 会话上下文与压缩
+
+- **请求上下文**：每次请求只携带最近 `context.recent_msgs` 条消息、最多 `context.recent_chars` 个字符；单条超长内容会截断。设为 `0` 表示不限制。
+- **自动压缩**：会话累计字符超过 `context.threshold` 时，把较早消息折叠成摘要，保留最近 `context.keep_recent` 条原文，摘要最多 `context.summary_cap` 字符；原始消息仍完整保存在会话文件中，可在界面回看。
+- **摘要方式**（`context.summary_mode`，设置 → 会话 → 摘要生成方式）：
+  - `local`（默认）：确定性抽取式摘要，逐条取用户消息 / 助手结论 / 子智能体输出的首 180 字符按时间拼接，超限保留尾部。不调用模型、不联网、零成本。
+  - `model`：把待折叠的对话（单条截断 1200 字符、总量 12000 字符预算）连同已有摘要交给当前模型，压成一段中文摘要，保留用户目标、已确认决定、关键路径与命令、未完成事项。压缩时多一次非流式请求；**请求失败自动回落 `local`**，压缩不会因此卡住。
+  - 两种方式都是增量压缩：已有摘要作为「更早的对话」参与下一轮，不会重复丢信息。
+- **触发方式**：自动（超过阈值）或 `/compress` 手动触发。模型摘要在后台完成，返回后写入会话并落盘；期间会话继续可用。
+- **新增一个设置项**：只在 `cmd/desktop/settings_spec.mbt` 的 `desktop_context_specs()` 里加一行
+  （`key / label / desc / kind / default / notes`）——渲染、步进步长与上下限、点击命中键、
+  ui.json 的读写与越界收敛、默认值、面板高度全部由这张表推导，不需要改 UI 或存盘代码。
+- **CLI**：交互模式保留最近 40 条消息（固定上限），不写入会话摘要。
+
+## 会话落盘：快照 + 增量日志
+
+- `mooncoder-sessions.json`：全量快照（schema v2，旧版本仍可读），只在压缩 / 迁移 / 关闭时重写。
+- `mooncoder-sessions.json.journal`：追加式 JSONL 日志。每 3 秒的流式落盘只往这里追加「新增的那几行」：
+  新消息 `a`、正文后缀 `p`、整条替换 `r`、会话元信息 `m`、整会话覆盖 `x`、删除 `d`、当前会话 `v`。
+- 读取时先解析快照、再顺序重放日志，等价于「最近一次落盘」的状态；日志末行被崩溃截断时跳过坏行，不影响其余内容。
+- 日志超过 256 KB 或 600 条操作时自动压缩（重写快照 + 清空日志）。判定「纯追加」用长度 + 32 字尾部指纹，改写（重新生成）会走整条替换，不会静默丢字。
+
+
 API key 优先级：ui json → 环境变量 `ZAI_CODING_CN_API_KEY` / `DEEPSEEK_API_KEY` → 同目录 `zai_key.txt`。
+
+## 集成客户端（可插拔）
+
+外部平台（飞书 / 泛微 OA …）走统一接口，桌面端与工具层都不认识具体平台：
+
+```
+clients/integration.mbt      // IntegrationProvider（元数据 + 工厂）/ IntegrationInstance（发送 / 监听）
+integrations.mbt             // 活动运行时注册表（agent 的主动推送工具从这里取句柄）
+cmd/desktop/integrations.mbt // 按设置创建运行时、spawn 监听、消息 → 一轮 agent → 回帖
+```
+
+- **可插拔**：设置 → 集成里按平台开关，改配置后只重启变化的监听（配置指纹 `desktop_integration_signature`）。
+- **可增加**：新增一个平台 = 在 `clients/` 写一个客户端（`send_text` / `send_file` / `listen` / `status`），
+  再在 `integration_providers()` 里追加一个 `IntegrationProvider`。设置界面的开关、字段输入框、
+  镜像选项、密钥掩码、状态提示全部由 `fields` 元数据自动生成，**不需要改 UI 或调度代码**。
+- **泛微 OA 字段**：`api_url` / `ws_url` / `username` / `password` 必填；
+  `user_id` 可选，只处理该用户发出的消息，留空则取登录返回的 `base_user_id`
+  （即只收「本人」的消息，与参考实现一致），配置后仅接受 `<user_id>|a@weaver/mobile`，
+  若同时配置了不同的 `account_id` 再放宽到该用户其它资源；
+  `account_id` 可选，登录后调用 `account/switch` 切换到该账号（空 = 不切换）。
+  语义与参考实现 `weaveroa.py` 的 `from_user_id` / `account_id` 一致。
+- **统一出口**：`integration_send_text` / `integration_send_file`（`integrations.mbt`）按 `platform` 参数派发，
+  未知平台返回可用 id 列表；`feishu_*` / `weaver_*` 工具名作为兼容层保留。
+- **凭据存储**：`App Secret` / 登录密码等 `secret=true` 字段以 Windows DPAPI 密封
+  （`dpapi1:<hex>`，描述文字 `mooncoder`）写入 `mooncoder-ui.json`。密文与**当前 Windows 账户**
+  绑定：换机器、换账户或从别处拷来配置后**永远解不开**。此时：
+  - 盘上原文**原样保留**（不会因为「点一次保存」被空串覆盖），只记一行
+    `集成凭据无法解密：<平台>/<字段>`；
+  - 设置里该字段标签显示红色「无法解密，请重新输入」，输入框读成空并在占位符里写明；
+  - 保存时**留空 = 不修改**（密文原样写回），只有重新输入明文才会覆盖并清掉失败标记。
+  于是一次误保存不会把还能救的配置清掉。
+- **飞书排错**：状态里的 `连接中断: …` 会带具体阶段——`飞书长连接端点错误`（App ID/Secret 或
+  长连接未启用）、`WebSocket 握手失败`（网络/代理拦截 wss）、`飞书 token 获取失败`（发送侧）。
+  端点错误在新版飞书返回里 `msg` 常为空，错误码在 `error.id`，见 `feishu_error_detail`。
+- **平台对话镜像**：开启「显示到会话列表」后，平台会话在侧栏生成只读镜像会话（`Session.integration = "platform:conversation"`），
+  重启后按键重新绑定。
+- **写入边界（别按"跨线程"理解）**：`moonbitlang/core/async` 是**单线程协作式**，
+  设了 external event loop 后，异步回调与 UI 主循环在同一根线程上，只在 poll 之间被调度
+  （见 `docs/threading-model.md`）。所以镜像回调真正的问题是「写入点分散 + 用数组下标定位会话」，
+  不是数据竞争。它们只往队列里投递 `IntegrationEvent`（`MirrorUser` / `AiDelta` / `AiDone` / `Notice`，
+  带稳定 `key` 而非下标），主循环每帧在 `desktop_handle_events` 里统一消费；
+  同一批事件在同一帧内落地（`cmd/desktop/events.mbt`）。
 
 ## 使用
 
-设置（`Ctrl+,` 或菜单「设置」）分五个分区：
+设置（`Ctrl+,` 或菜单「设置」）分七个分区：
 
 - **通用**：界面主题、API 端点、API Key、工作目录
 - **模型**：多提供商卡片（名称 / 模型 ID / 端点 / Key 独立配置），支持添加、编辑、删除
 - **权限**：危险工具执行前是否弹窗确认
 - **插件**：查看/启停已发现插件、重新扫描、打开插件目录、创建示例插件
-- **协作**：多 Agent 协同与自动测试验证开关
+- **协作**：多 Agent 协同、自动测试验证、执行者上限、修复轮数、规划/工具轮次
+- **集成**：由 `@clients.integration_providers()` 驱动，每个平台渲染「启用开关 + 字段 + 是否镜像到会话列表」，新增平台自动出现
+- **会话**：自动压缩开关、摘要生成方式（本地 / 模型）、触发阈值、保留条数、摘要上限、请求条数/字符上限
+
+正文区自带内部滚动（滚轮 / 触控板），头部与底栏固定不动；内容放得下时不出滚动条。
+几何由 `desktop_settings_metrics()` 统一计算（emit / 滚轮 / 裁剪共用一份），
+滚动内容走 scene 的裁剪链（id 0），不会盖到标题或底栏上。窄面板下集成字段退化成单列，
+高度不够就靠这段滚动。
+
+调试开关（不影响正常使用）：
+`MOONCODER_OPEN_SETTINGS=5` 启动即打开设置第 6 个分区，`5@140` 同时把正文预滚动 140px；
+`MOONCODER_WINDOW_SIZE=1180x560` 指定初始窗口尺寸。三者都用于截图核对布局。
 
 斜杠命令：
 
@@ -71,10 +170,32 @@ API key 优先级：ui json → 环境变量 `ZAI_CODING_CN_API_KEY` / `DEEPSEEK
 
 多 Agent 协同默认关闭；开启后输入框提交会依次执行规划、执行、验证/修复（最多 2 轮）与审查，各阶段以横幅分隔并流式展示。
 
+## 命令行版
+
+```powershell
+mooncoder-cli.exe                 # 交互式对话
+mooncoder-cli.exe -p "问题"        # 单轮提问（只输出回答，适合管道/脚本）
+mooncoder-cli.exe --selftest      # 离线自检
+mooncoder-cli.exe --serve 8800    # HTTP JSON-RPC 服务
+mooncoder-cli.exe --mcp           # MCP stdio 服务
+```
+
+- 提示符 `»`；思考过程灰色流式显示（`/think` 开关），正文流式输出，工具调用显示 `▶` / `✓` 行
+- 中文输入通过 `ReadConsoleW` 读取 UTF-16，不再受控制台 GBK 编码影响；输出切换 UTF-8 + ANSI VT
+- 多轮上下文自动保留（最近 40 条消息）；`/clear`、`/new` 开始新对话
+- 交互命令：`/help` `/exit` `/quit` `/clear` `/new` `/model [编号|名称]` `/url [url]` `/key [key]` `/think` `/config`
+- **切换模型**：`/model` 列出模型注册表（来自 `mooncoder-ui.json` 的 `models` 段），`/model 2` 按编号、`/model kilo-free` 按名字、`/model glm-4` 按唯一前缀切换。条目自带 `base_url`/`api_key` 时**端点与凭据一起切**（`api_key` 空 = 免 token 端点，不发送 `Authorization`），纯 ID 条目继承全局端点与 key；切换结果写入 exe 旁的 `mooncoder-cli.json`，下次启动沿用（优先级：`--model` > `MOONCODER_MODEL` > `mooncoder-cli.json` > `mooncoder-ui.json` > 内置默认）。注册表里没有的名字仍可 `/model <id>` 直接指定，但只换模型不换端点
+- 请求失败会补一句下一步：`Unknown Model`（含 z.ai `code 1211`）指向 `/model`，`401/403` 指向 `/key`，`429`/额度限制提示换模型条目
+- 选项：`--model <id|名称>` `--url <base>` `--key <key>` `--no-think`
+- 危险工具（run_command / write_file）在命令行版中直接执行（不弹窗确认），请在可控目录中使用
+- API key 优先级：`--key` → 环境变量 → `secrets\zai_key.txt`（依次查找 `%MOONCODER_SECRETS_DIR%`、当前目录、exe 所在目录、exe 的上一级目录，先命中先用）；端点/模型可用 `MOONCODER_BASE_URL` / `MOONCODER_MODEL` 覆盖
+- `--serve` 启动后除 `GET /health` 外的请求都要求 `Authorization: Bearer <token>` 或 `X-MoonCoder-Token: <token>`；token 取 `MOONCODER_SERVICE_TOKEN`，否则随机生成并写入工作目录 `.service_token`（同机客户端直接读该文件）
+- 工具写盘有工作区边界：`write_file` 拒绝落到工作目录之外的路径（`..` 与绝对路径都会被拦）
+
 ## 测试
 
 ```powershell
-moon test --target native            # 全部包
+moon test --target native            # 全部包（87 项）
 moon test --target native plugin     # 插件发现 / 命名 / 启停
 moon test --target native verify     # 项目识别 / 报告
 moon test --target native .          # 插件工具派发
@@ -84,6 +205,12 @@ moon test --target native .          # 插件工具派发
 
 ```
 cmd/desktop/         桌面入口（gpui.mbt 窗口、事件循环、场景绘制、交互命中）
+  session.mbt          会话模型 + 持久化（序列化 / 解析 / 迁移，可脱 UI 单测）
+  layout.mbt           场景几何纯函数（算布局；发射 items 在 desktop_scene_emit）
+  events.mbt           集成事件队列（回调投递 → 主循环每帧统一消费）
+  settings_spec.mbt    设置项表（渲染 / 步进 / 命中 / JSON 读写全由表驱动）
+  tasks.mbt            自动化任务（表单、调度、落盘）
+cmd/cli/             命令行入口（REPL、ANSI 界面、流式展示、斜杠命令）
 plugin/              插件发现 / 清单解析 / 工具命名 / 示例脚手架
 orchestrator/        多 Agent 流水线（规划 → 执行 → 验证/修复 → 审查）
 verify/              项目类型检测、构建/测试执行、报告与失败回灌
@@ -96,9 +223,9 @@ jsffi.*.mbt          FFI（.js = Node 调试后端 / .native = Win32 libc）
 mcp_stdio.mbt        MCP stdio 服务
 service.mbt          HTTP JSON-RPC 服务（async 版）
 winsock_service.mbt  HTTP JSON-RPC 服务（同步 winsock 版）
-docs/                插件等专题文档
+docs/                专题文档（插件 / 线程模型 / 历次审计）
 ```
 
 ## 归档
 
-`../archive/`：早期 CLI 入口（cmd-main-cli）、验证 harness（cmd-repro）等已移除的入口。
+`../archive/`：历史入口（cmd-main-cli 旧 CLI、cmd-repro 验证 harness）与早期脚本，仅供参考，当前 CLI 已迁移到 `cmd/cli/`。

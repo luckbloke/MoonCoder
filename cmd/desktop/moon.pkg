@@ -8,11 +8,11 @@ import {
   "f4ah6o/gpui/text_layout" @text_layout,
   "f4ah6o/gpui/platform/windows_text" @wtext,
   "mooncoder" @mooncoder,
+  "mooncoder/clients" @clients,
   "mooncoder/plugin" @plugin,
   "mooncoder/orchestrator" @orchestrator,
   "mooncoder/verify" @verify,
   "moonbitlang/core/json" @json,
-  "moonbitlang/core/encoding/utf8" @utf8,
   "moonbitlang/core/async",
   "moonbitlang/core/async/external_loop_integration",
 }

@@ -4,8 +4,16 @@ import {
   "moonbitlang/core/encoding/utf8" @utf8,
   "moonbitlang/core/encoding/utf16" @utf16,
   "moonbitlang/core/encoding/base64" @base64,
+  "moonbitlang/core/random" @random,
   "moonbitlang/core/async",
   "moonbitlang/core/async/http" @http,
   "moonbitlang/core/async/process" @process,
   "moonbitlang/core/async/socket" @socket,
+  "mooncoder/clients" @clients,
 }
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "stub.c" ],
+)

@@ -8,8 +8,8 @@
 //
 // The manifest declares zero or more tools. Each tool is backed by a shell
 // command. When the model calls the tool, the raw arguments JSON is written to
-// `%TEMP%\mooncoder-plugin-args.json` and the command is executed through
-// `cmd /c` in the active tool working directory. `{args_file}` in the command
+// a per-call unique file under `%TEMP%` and the command is executed through
+// `cmd /c` in the manifest's own directory. `{args_file}` in the command
 // is replaced by the quoted args-file path; when absent the path is appended
 // as the last argument. `{plugin_dir}` is replaced by the manifest directory.
 
@@ -133,7 +133,7 @@ fn dir_of(path : String) -> String {
   if cut < 0 {
     "."
   } else {
-    path.substring(start=0, end=cut)
+path[0:cut].to_owned()
   }
 }
 
@@ -205,7 +205,8 @@ pub fn load_manifest(path : String) -> Plugin? {
       if name == "" {
         return None
       }
-      let mut enabled = jbool(o, "enabled", true)
+      // 安全默认：未显式 enabled:true 的插件不自动启用（审计 P1-7）。
+      let mut enabled = jbool(o, "enabled", false)
       if jbool(o, "disabled", false) {
         enabled = false
       }

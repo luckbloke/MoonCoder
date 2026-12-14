@@ -61,10 +61,11 @@ pub async fn native_http_post_stream(
   on_reasoning~ : (String) -> Unit = _ => (),
   should_stop~ : () -> Bool = fn() { false },
 ) -> String raise {
+  let sse_debug = js_env_get("MOONCODER_DEBUG") == "2"
   let stream_body = if body.contains("\"messages\"") {
     // insert "stream":true before the closing brace
     let n = body.length()
-    body.substring(start=0, end=n - 1) + ",\"stream\":true}"
+    body[0:n - 1].to_owned() + ",\"stream\":true}"
   } else {
     body
   }
@@ -124,11 +125,11 @@ pub async fn native_http_post_stream(
           log_append("stream 行 \{line_count}")
         }
         let l = l.trim().to_owned()
-        if l == "" || l.starts_with(":") {
+        if l == "" || l.has_prefix(":") {
           continue
         }
-        let payload = if l.starts_with("data:") {
-          l.substring(start=5).trim().to_owned()
+        let payload = if l.has_prefix("data:") {
+l[5:].to_owned().trim().to_owned()
         } else {
           continue
         }
@@ -137,12 +138,13 @@ pub async fn native_http_post_stream(
           break
         }
         if payload.contains("tool_calls") || payload.contains("finish_reason") {
-          let cut = if payload.length() > 400 { 400 } else { payload.length() }
           log_append("stream raw delta \{payload.length()} 字符")
         }
-        // 诊断：记录每个 SSE data 片段（截断），用于排查某些模型空回复。
-        let pcut = if payload.length() > 300 { 300 } else { payload.length() }
-        log_append("SSE: " + payload.substring(start=0, end=pcut))
+        // 诊断：MOONCODER_DEBUG=2 时才逐行记录 SSE 片段（高频写入，默认关闭）。
+        if sse_debug {
+          let pcut = if payload.length() > 300 { 300 } else { payload.length() }
+          log_append("SSE: " + payload[0:pcut].to_owned())
+        }
         let parsed = parse_json_or(payload)
         match parsed {
           @json.Object(map) => {
@@ -203,7 +205,7 @@ pub async fn native_http_post_stream(
                               Some(slot) => id != "" && slot.name != "" && id != slot.id
                             }
                             if is_new {
-                              tools.push({ id, name: "", args: StringBuilder::new(), stream_started: false })
+                              tools.push({ id, name: "", args: StringBuilder(), stream_started: false })
                             }
                           }
                           let slot = tools[tools.length() - 1]
@@ -267,10 +269,6 @@ pub async fn native_http_post_stream(
     // 60s 无数据且无任何内容：返回瞬时错误文本（重试链会识别 timeout）
     return "{\"error\":{\"message\":\"SSE timeout: 60 秒无数据，连接中断\"}}"
   }
-  if timed_out && content.to_string() == "" && tools.length() == 0 {
-    // 60s 无数据且无任何内容：返回瞬时错误文本（重试链会识别 timeout）
-    return "{\"error\":{\"message\":\"SSE timeout: 60 秒无数据，连接中断\"}}"
-  }
   // synthesize a non-stream style response
   let buf = StringBuilder()
   buf.write_string("{\"choices\":[{\"message\":{\"content\":")
@@ -304,7 +302,6 @@ pub async fn native_http_post_stream(
   }
   buf.write_string("}") // 外层对象闭合
   let synth = buf.to_string()
-  let cut = if synth.length() > 600 { 600 } else { synth.length() }
   log_append("stream 合成响应 \{synth.length()} 字符")
   synth
 }

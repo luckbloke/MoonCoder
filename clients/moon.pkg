@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/json" @json,
+  "moonbitlang/core/string" @string,
+  "moonbitlang/core/encoding/utf8" @utf8,
+  "moonbitlang/core/encoding/base64" @base64,
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/http" @http,
+  "moonbitlang/core/async/websocket" @websocket,
+  "moonbitlang/core/bigint" @bigint,
+  "moonbitlang/core/random" @random,
+  "moonbitlang/core/env" @env,
+}
+
+supported_targets = "native"

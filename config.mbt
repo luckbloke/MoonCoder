@@ -40,7 +40,7 @@ pub fn encode_messages(messages : Array[Msg]) -> String {
         buf.write_string("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":")
         buf.write_string(json_escape(s))
         buf.write_string("}")
-        for i2, img in images {
+        for img in images {
           let (mime, b64) = img
           buf.write_string(
             ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:" +

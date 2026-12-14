@@ -80,15 +80,24 @@ fn find_plugin_tool(name : String) -> PluginToolDef? {
 }
 
 ///|
+let g_plugin_args_seq : Ref[Int] = Ref(0)
+
+///|
 fn plugin_args_path() -> String {
   let t = js_env_get("TEMP")
   let base = if t == "" { "." } else { t }
-  base + "\\mooncoder-plugin-args.json"
+  g_plugin_args_seq.val += 1
+  base +
+  "\\mooncoder-plugin-args-" +
+  js_ms_to_string(js_now_ms()) +
+  "-" +
+  g_plugin_args_seq.val.to_string() +
+  ".json"
 }
 
 /// Build the shell command for a plugin invocation, materializing the args
-/// file first.
-fn plugin_command_line(def : PluginToolDef, args : String) -> String {
+/// file first. Returns (command_line, args_file) so the caller can delete it.
+fn plugin_command_line(def : PluginToolDef, args : String) -> (String, String) {
   let af = plugin_args_path()
   js_write_file(af, args)
   let quoted_args = "\"" + af + "\""
@@ -97,17 +106,20 @@ fn plugin_command_line(def : PluginToolDef, args : String) -> String {
   } else {
     def.command.replace(old="{plugin_dir}", new=def.plugin_dir)
   }
-  if with_dir.contains("{args_file}") {
+  let cmd = if with_dir.contains("{args_file}") {
     with_dir.replace(old="{args_file}", new=quoted_args)
   } else {
     with_dir + " " + quoted_args
   }
+  (cmd, af)
 }
 
 ///|
 fn execute_plugin_tool(def : PluginToolDef, args : String) -> String {
   log_append("插件工具执行: \{def.name}")
-  let out = js_run_command(plugin_command_line(def, args))
+  let (cmd, af) = plugin_command_line(def, args)
+  let out = js_run_command(cmd)
+  ignore(js_delete_file(af))
   if out == "" {
     "(插件未返回输出)"
   } else {
@@ -118,7 +130,11 @@ fn execute_plugin_tool(def : PluginToolDef, args : String) -> String {
 ///|
 async fn async_execute_plugin_tool(def : PluginToolDef, args : String) -> String raise {
   log_append("插件工具执行(async): \{def.name}")
-  let out = async_run_command(plugin_command_line(def, args))
+  let (cmd, af) = plugin_command_line(def, args)
+  // 插件在自己的清单目录执行；没有声明目录时才回落任务工作区。
+  let cwd = if def.plugin_dir != "" { def.plugin_dir } else { tool_cwd() }
+  let out = async_run_command(cmd, cwd)
+  ignore(js_delete_file(af))
   if out == "" {
     "(插件未返回输出)"
   } else {
@@ -127,12 +143,25 @@ async fn async_execute_plugin_tool(def : PluginToolDef, args : String) -> String
 }
 
 ///|
-/// Create a directory (recursively through cmd's mkdir, which creates parents).
+/// Create a directory (recursively, via CreateDirectoryW — no cmd dependency).
 pub fn ensure_dir(path : String) -> Unit {
-  if path == "" || js_path_exists(path) {
+  if path == "" || js_is_dir(path) {
     return
   }
-  let _ = js_run_command("mkdir \"" + path + "\"")
+  // 逐级创建：CreateDirectoryW 不递归；统一分隔符，跳过盘符/已有层级。
+  let norm = path.replace(old="/", new="\\")
+  let mut acc = ""
+  for ch in norm {
+    if ch == '\\' {
+      if acc != "" && !acc.has_suffix(":") {
+        let _ = c_create_directory_w(utf8_path_to_wide(acc), 0L)
+      }
+    }
+    acc = acc + ch.to_string()
+  }
+  if acc != "" && !js_is_dir(acc) {
+    let _ = c_create_directory_w(utf8_path_to_wide(acc), 0L)
+  }
 }
 
 /// Result of a shell command, including the real exit code.
@@ -170,8 +199,12 @@ pub fn run_shell_sync(cmd : String) -> String {
 /// Async shell execution with an explicit timeout, returning output + code.
 /// Unlike `async_run_command`, non-zero exits are not converted into errors:
 /// verification needs the code to decide whether the project still fails.
-pub async fn run_shell_result_timeout(cmd : String, timeout_ms : Int) -> CommandResult raise {
-  let cwd = tool_cwd()
+pub async fn run_shell_result_timeout(
+  cmd : String,
+  timeout_ms : Int,
+  workdir~ : String = "",
+) -> CommandResult raise {
+  let cwd = pick_cwd(workdir)
   let cwdv = if cwd == "" { "." } else { cwd }
   let outcome = @async.with_timeout_opt(
     timeout_ms,

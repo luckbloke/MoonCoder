@@ -17,6 +17,10 @@ extern "js" fn js_read_file(path : String) -> String =
 extern "js" fn js_write_file(path : String, content : String) -> Unit =
   #|((path, content) => globalThis.process.getBuiltinModule("fs").writeFileSync(path, content, "utf8"))
 
+/// Append UTF-8 text to a file (Node fs). 会话增量日志用。
+extern "js" fn js_append_file(path : String, content : String) -> Bool =
+  #|((path, content) => { try { globalThis.process.getBuiltinModule("fs").appendFileSync(path, content, "utf8"); return true } catch (e) { return false } })
+
 /// Check whether a path exists.
 extern "js" fn js_path_exists(path : String) -> Bool =
   #|((path) => globalThis.process.getBuiltinModule("fs").existsSync(path))
@@ -74,6 +78,31 @@ pub extern "js" fn quit_code(code : Int) -> Unit =
 pub extern "js" fn print_str(s : String) -> Unit =
   #|((s) => globalThis.process.stdout.write(s))
 
+/// Console setup is a no-op on the JS backend.
+pub fn console_init() -> Unit {
+  ()
+}
+
+/// Node stdout is not a Windows console; ANSI VT setup is unnecessary.
+pub fn console_ansi() -> Bool {
+  false
+}
+
+/// Whether stdout is a terminal (JS backend: false).
+pub fn console_tty() -> Bool {
+  false
+}
+
+/// Read one line (JS backend: one read chunk; empty chunk is treated as EOF).
+pub fn read_line_opt() -> Option[String] {
+  let s = js_read_line()
+  if s == "" {
+    None
+  } else {
+    Some(s)
+  }
+}
+
 /// Substring by UTF-16 code units (safe for JS backend).
 extern "js" fn js_substr(s : String, start : Int, len : Int) -> String =
   #|((s, start, len) => s.substr(start, len))
@@ -109,10 +138,28 @@ pub fn resolve_api_key() -> Option[String] {
       _ => ()
     }
   }
-  if js_path_exists("D:\\mooncoder\\secrets\\zai_key.txt") {
-    let k = js_read_file("D:\\mooncoder\\secrets\\zai_key.txt").trim().to_owned()
-    if k != "" {
-      return Some(k)
+  // 与 native 后端保持同一套候选顺序，避免写死本机绝对路径。
+  let cands : Array[String] = []
+  match env_get("MOONCODER_SECRETS_DIR") {
+    Some(d) if d != "" => {
+      cands.push(if d.has_suffix("\\") || d.has_suffix("/") {
+        d + "zai_key.txt"
+      } else {
+        d + "\\zai_key.txt"
+      })
+    }
+    _ => ()
+  }
+  cands.push("secrets\\zai_key.txt")
+  cands.push("zai_key.txt")
+  cands.push("..\\secrets\\zai_key.txt")
+  cands.push("..\\zai_key.txt")
+  for p in cands {
+    if js_path_exists(p) {
+      let k = js_read_file(p).trim().to_owned()
+      if k != "" && !k.has_prefix("ERROR:") {
+        return Some(k)
+      }
     }
   }
   None

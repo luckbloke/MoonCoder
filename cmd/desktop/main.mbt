@@ -32,13 +32,6 @@ extern "C" fn c_find_window_w(cls : Int64, title : FixedArray[Byte]) -> Int64 = 
 extern "C" fn c_send_message_w(hwnd : Int64, msg : Int, w : Int64, l : Int64) -> Int64 = "SendMessageW"
 
 ///|
-#borrow(buf)
-extern "C" fn c_get_module_file_name_w(
-  hmod : Int64,
-  buf : FixedArray[Byte],
-  size : Int,
-) -> Int = "GetModuleFileNameW"
-
 ///|
 /// Open a file-picker dialog (comdlg32 loaded dynamically in desktop_stub.c).
 /// Returns the chosen path, or "" when cancelled.
@@ -118,27 +111,11 @@ fn desktop_utf16_to_string(buf : FixedArray[Byte], nchars : Int) -> String {
 
 ///|
 /// Directory containing the running exe (no trailing backslash).
+///
+/// 实现收在根包 `@mooncoder.exe_dir()` 里：CLI 也要用同一个结果（日志与崩溃
+/// 转储都落 exe 旁），两处各写一份 GetModuleFileNameW 迟早会分叉。
 fn desktop_exe_dir() -> String {
-  let buf : FixedArray[Byte] = FixedArray::make(4096, b'\x00')
-  let n = c_get_module_file_name_w(0L, buf, 2048)
-  if n <= 0 || n >= 2048 {
-    return "."
-  }
-  let full = desktop_utf16_to_string(buf, n)
-  let bytes = @utf8.encode(full)
-  // find last '\\' or '/'
-  let mut cut = -1
-  for i in 0..<bytes.length() {
-    let b = bytes[i]
-    if b == b'\\' || b == b'/' {
-      cut = i
-    }
-  }
-  if cut <= 0 {
-    "."
-  } else {
-    bytes_to_string_prefix(bytes, cut)
-  }
+  @mooncoder.exe_dir()
 }
 
 ///|
@@ -167,14 +144,6 @@ fn desktop_is_drive_root(path : String) -> Bool {
 }
 
 ///|
-fn bytes_to_string_prefix(b : Bytes, len : Int) -> String {
-  let arr : FixedArray[Byte] = FixedArray::make(len, b'\x00')
-  arr.blit_from_bytes(0, b, 0, len)
-  try @utf8.decode(Bytes::from_array(arr).exact_view()) catch {
-    _ => ""
-  }
-}
-
 ///|
 /// One-shot attempt to apply the embedded icon (RT_GROUP_ICON id=1) to the
 /// chat window. Returns false while the hwnd is not findable yet; the poll
@@ -235,23 +204,24 @@ fn desktop_c(r : Int, g : Int, b : Int) -> @primitives.Color {
 fn desktop_themes() -> Array[Theme] {
   [
     Theme::{
-      // 参考 DeepSeek Harness：浅色、白侧栏、低对比边框 + 蓝色强调。
+      // Windows 10 Fluent 浅色：内容区纯白、chrome/侧栏 #F3F3F3、1px #E5E5E5
+      // 分隔线、强调色 #0078D4，正文一律中性深灰，不用彩色正文。
       name: "default",
-      bg: desktop_c(247, 248, 250),
-      fg: desktop_c(31, 35, 41),
-      dim: desktop_c(128, 136, 148),
-      user: desktop_c(37, 99, 235),
-      ai: desktop_c(22, 163, 74),
-      sys: desktop_c(180, 83, 9),
+      bg: desktop_c(255, 255, 255),
+      fg: desktop_c(27, 27, 27),
+      dim: desktop_c(96, 94, 92),
+      user: desktop_c(0, 120, 212),
+      ai: desktop_c(16, 124, 16),
+      sys: desktop_c(152, 111, 11),
       input_box: desktop_c(255, 255, 255),
-      header: desktop_c(31, 35, 41),
-      border: desktop_c(229, 231, 235),
-      msg_user_bg: desktop_c(238, 241, 246),
+      header: desktop_c(0, 0, 0),
+      border: desktop_c(229, 229, 229),
+      msg_user_bg: desktop_c(236, 236, 236),
       msg_ai_bg: desktop_c(255, 255, 255),
-      accent: desktop_c(77, 107, 254),
-      danger: desktop_c(220, 38, 38),
-      panel: desktop_c(255, 255, 255),
-      selection: desktop_c(191, 219, 254),
+      accent: desktop_c(0, 120, 212),
+      danger: desktop_c(196, 43, 28),
+      panel: desktop_c(243, 243, 243),
+      selection: desktop_c(204, 228, 247),
     },
     Theme::{
       name: "midnight",
@@ -290,22 +260,23 @@ fn desktop_themes() -> Array[Theme] {
       selection: desktop_c(38, 79, 120),
     },
     Theme::{
+      // 与 default 同一套 Win10 Fluent 浅色，区别仅在于输入框用浅灰底。
       name: "light",
-      bg: desktop_c(246, 247, 249),
-      fg: desktop_c(31, 35, 41),
-      dim: desktop_c(132, 140, 152),
-      user: desktop_c(37, 99, 235),
-      ai: desktop_c(22, 163, 74),
-      sys: desktop_c(180, 83, 9),
-      input_box: desktop_c(242, 244, 247),
-      header: desktop_c(37, 99, 235),
-      border: desktop_c(226, 229, 234),
-      msg_user_bg: desktop_c(238, 244, 253),
-      msg_ai_bg: desktop_c(243, 247, 244),
-      accent: desktop_c(59, 130, 246),
-      danger: desktop_c(220, 38, 38),
-      panel: desktop_c(255, 255, 255),
-      selection: desktop_c(179, 212, 252),
+      bg: desktop_c(255, 255, 255),
+      fg: desktop_c(27, 27, 27),
+      dim: desktop_c(96, 94, 92),
+      user: desktop_c(0, 120, 212),
+      ai: desktop_c(16, 124, 16),
+      sys: desktop_c(152, 111, 11),
+      input_box: desktop_c(249, 249, 249),
+      header: desktop_c(0, 0, 0),
+      border: desktop_c(229, 229, 229),
+      msg_user_bg: desktop_c(236, 236, 236),
+      msg_ai_bg: desktop_c(255, 255, 255),
+      accent: desktop_c(0, 120, 212),
+      danger: desktop_c(196, 43, 28),
+      panel: desktop_c(243, 243, 243),
+      selection: desktop_c(204, 228, 247),
     },
     Theme::{
       name: "forest",
@@ -452,7 +423,120 @@ struct UiPrefs {
   dangerous : Array[String] // 需要确认的危险工具名单（permissions.dangerous）
   multi_agent : Bool // 多 Agent 协同（规划→执行→验证→审查）
   auto_verify : Bool // 协同流程中自动运行项目构建/测试
+  executors : Int // 执行者数量上限（1-8，默认 CPU 逻辑核数；实际人数由任务数决定）
+  max_fix_rounds : Int // 验证失败后的自动修复轮数
+  planner_tool_rounds : Int // 规划阶段允许的工具调用轮次
+  tool_rounds : Int // 单 Agent / 执行阶段单回合工具轮次上限
   plugin_disabled : Array[String] // 用户禁用的插件名
+  // 外部平台集成（设置 → 集成）：按 provider id 存开关/镜像/字段值，
+  // 新增集成无需再改 UiPrefs 结构。
+  integration_enabled : Map[String, Bool] // id -> 是否启用
+  integration_mirror : Map[String, Bool] // id -> 是否镜像到会话列表
+  integration_values : Map[String, String] // "id/field" -> 配置值
+  // 会话（上下文压缩）设置：表驱动（见 settings_spec.mbt）。
+  // 键 -> 字符串值；新增一项只需在 desktop_context_specs() 里加一行。
+  context : Map[String, String]
+}
+
+///|
+/// 面板高度：按内容自适应，窗口内留 40px 边距，最小 420。
+fn desktop_settings_panel_height(state_h : Double, section_h : Double) -> Double {
+  desktop_clamp(78.0 + section_h + 66.0, 420.0, state_h - 40.0)
+}
+
+///|
+/// 正文最大滚动量：内容底（py+78+section_h）超出正文视口底（py+panel_h-66）
+/// 的像素数。0 = 不需要滚动（默认窗口下各分区都放得下）。
+fn desktop_settings_scroll_max(section_h : Double, panel_h : Double) -> Double {
+  ((78.0 + section_h) - (panel_h - 66.0)).clamp(min=0.0, max=100000.0)
+}
+
+///|
+/// 设置弹窗几何：面板尺寸 + 正文可视区 + 最大滚动量。
+/// emit（绘制）、滚轮（滚动量）与 scene（裁剪链）共用这一份，避免三处各算
+/// 一套导致「滚不到底 / 内容盖住底栏」。
+struct SettingsMetrics {
+  panel_w : Double
+  panel_h : Double
+  px : Double
+  py : Double
+  nav_w : Double
+  body_top : Double
+  body_bottom : Double
+  max_scroll : Double
+}
+
+///|
+fn desktop_settings_metrics(ctx : DesktopCtx) -> SettingsMetrics {
+  let state = ctx.state.val
+  let sd = ctx.settings.val
+  let panel_w = (state.width - 64.0).clamp(min=640.0, max=760.0)
+  let nav_w = 170.0
+  // --- DSH 风格：左侧分区导航 + 右侧内容区，高度按分区内容自适应 ---
+  let themes0 = desktop_themes()
+  let chip_w0 = 92.0
+  let chip_gap0 = 8.0
+  let cw0 = panel_w - nav_w - 48.0
+  let per_row = ((cw0 + chip_gap0) / (chip_w0 + chip_gap0)).to_int().clamp(min=1, max=10)
+  let theme_rows0 = (themes0.length() + per_row - 1) / per_row
+  let danger_rows0 = (sd.dangerous.length() + 2).clamp(min=1, max=8)
+  let form_open0 = sd.edit_idx >= 0 || sd.form_new
+  let visible_models0 = sd.models.length().clamp(min=1, max=6)
+  let visible_plugins0 = ctx.plugins.val.length().clamp(min=1, max=6)
+  let section_h = match sd.section {
+    0 =>
+      20.0 +
+      theme_rows0.to_double() * 36.0 + 8.0 +
+      (16.0 + 16.0 + 36.0 + 12.0) + // 工作目录
+      (16.0 + 16.0 + 36.0 + 12.0) + // 全局端点
+      (16.0 + 16.0 + 36.0 + 12.0) + // 全局 Key
+      26.0 // 危险操作说明
+    1 =>
+      if form_open0 {
+        // 表单模式：列表让位给完整表单，避免列表 + 表单把底栏顶掉。
+        if sd.form_new {
+          494.0
+        } else {
+          402.0
+        }
+      } else {
+        36.0 + visible_models0.to_double() * 58.0 + 24.0
+      }
+    3 => 30.0 + 42.0 + visible_plugins0.to_double() * 56.0 + 52.0
+    4 => 368.0
+    // 集成分区：按 provider 数量与字段数动态计算
+    5 => desktop_integration_section_height(cw0)
+    // 会话分区：高度同样由设置表推导（新增一项不再改这里）
+    6 => desktop_context_section_height()
+    _ => 20.0 + danger_rows0.to_double() * 36.0 + 60.0
+  }
+  let panel_h = desktop_settings_panel_height(state.height, section_h)
+  let px = ((state.width - panel_w) * 0.5).clamp(min=0.0, max=100000.0)
+  let py = ((state.height - panel_h) * 0.5).clamp(min=0.0, max=100000.0)
+  // 正文可视区：头部 72 / 底栏 66 之内（底栏有分隔线，固定不随滚动移动）
+  let body_top = py + 72.0
+  let body_bottom = py + panel_h - 66.0
+  let max_scroll = desktop_settings_scroll_max(section_h, panel_h)
+  {
+    panel_w,
+    panel_h,
+    px,
+    py,
+    nav_w,
+    body_top,
+    body_bottom,
+    max_scroll,
+  }
+}
+
+///|
+fn desktop_settings_body_rect(m : SettingsMetrics) -> @primitives.Rect {
+  desktop_rect(
+    m.px + m.nav_w + 1.0,
+    m.body_top,
+    m.panel_w - m.nav_w - 2.0,
+    (m.body_bottom - m.body_top).clamp(min=0.0, max=100000.0),
+  )
 }
 
 ///|
@@ -481,7 +565,58 @@ struct SettingsDraft {
   edit_key : String
   multi_agent : Bool
   auto_verify : Bool
+  executors : Int
+  max_fix_rounds : Int
+  planner_tool_rounds : Int
+  tool_rounds : Int
   plugin_disabled : Array[String]
+  integration_enabled : Map[String, Bool]
+  integration_mirror : Map[String, Bool]
+  integration_values : Map[String, String]
+  context : Map[String, String] // 与 UiPrefs.context 同构（副本，取消不影响已保存值）
+}
+
+///|
+/// 旧版 integrations 段（feishu_* / weaver_* 平铺字段）迁移到通用 map，
+/// 保证已有 mooncoder-ui.json 不丢配置。
+fn desktop_load_legacy_integrations(
+  prefs : UiPrefs,
+  im : Map[String, @json.Json],
+) -> Unit {
+  let enabled = fn(id : String, key : String) {
+    match im.get(key) {
+      Some(@json.True) => prefs.integration_enabled.set(id, true)
+      Some(@json.False) => prefs.integration_enabled.set(id, false)
+      _ => ()
+    }
+  }
+  let value = fn(id : String, field : String, key : String) {
+    match im.get(key) {
+      Some(@json.String(s)) => prefs.integration_values.set(id + "/" + field, s)
+      _ => ()
+    }
+  }
+  let mirror = fn(id : String, key : String) {
+    match im.get(key) {
+      Some(@json.True) => prefs.integration_mirror.set(id, true)
+      Some(@json.False) => prefs.integration_mirror.set(id, false)
+      _ => ()
+    }
+  }
+  enabled("feishu", "feishu_enabled")
+  value("feishu", "app_id", "feishu_app_id")
+  value("feishu", "app_secret", "feishu_app_secret")
+  mirror("feishu", "feishu_mirror")
+  enabled("weaveroa", "weaver_enabled")
+  value("weaveroa", "api_url", "weaver_api_url")
+  value("weaveroa", "ws_url", "weaver_ws_url")
+  value("weaveroa", "username", "weaver_username")
+  value("weaveroa", "password", "weaver_password")
+  value("weaveroa", "user_id", "weaver_user_id")
+  // 旧的 weaver_corp_id 语义就是账号切换目标，先迁移再用新键覆盖
+  value("weaveroa", "account_id", "weaver_corp_id")
+  value("weaveroa", "account_id", "weaver_account_id")
+  mirror("weaveroa", "weaver_mirror")
 }
 
 ///|
@@ -491,6 +626,293 @@ fn desktop_clone_models(models : Array[String]) -> Array[String] {
     out.push(m)
   }
   out
+}
+
+///|
+fn desktop_clone_bool_map(m : Map[String, Bool]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map([])
+  for k, v in m {
+    out.set(k, v)
+  }
+  out
+}
+
+///|
+fn desktop_clone_str_map(m : Map[String, String]) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  for k, v in m {
+    out.set(k, v)
+  }
+  out
+}
+
+///|
+/// 集成的默认镜像策略：新平台默认镜像到会话列表（与旧行为一致）。
+fn desktop_integration_mirror_default() -> Bool {
+  true
+}
+
+///|
+fn desktop_ui_integration_enabled(ui : UiPrefs, id : String) -> Bool {
+  match ui.integration_enabled.get(id) {
+    Some(v) => v
+    None => false
+  }
+}
+
+///|
+fn desktop_ui_integration_mirror(ui : UiPrefs, id : String) -> Bool {
+  match ui.integration_mirror.get(id) {
+    Some(v) => v
+    None => desktop_integration_mirror_default()
+  }
+}
+
+///|
+fn desktop_ui_integration_value(ui : UiPrefs, id : String, key : String) -> String {
+  match ui.integration_values.get(id + "/" + key) {
+    Some(v) => v
+    None => ""
+  }
+}
+
+///|
+/// 解密失败的凭据字段（`"feishu/app_secret"`）。DPAPI 密文与用户的 Windows
+/// 主密钥绑定：换机器、换账户（或换完整性级别）后永远解不开，只能重填。
+/// 记下来是为了在启动集成时给出一句能照着做的提示，而不是拿密文去请求接口。
+let g_secret_broken : Ref[Map[String, Bool]] = Ref(Map([]))
+
+///|
+/// 集成凭据：与模型 key 共用 DPAPI 密封（`dpapi1:<hex>`）。读侧兼容历史明文。
+/// 解密失败返回空串 —— 绝不能把密文当明文用（会被原样发到平台接口，
+/// 表现为“连接中断”，排查时看不到真正原因）。
+fn desktop_integration_secret_plain(
+  id : String,
+  key : String,
+  v : String,
+) -> String {
+  if v == "" {
+    return ""
+  }
+  if @mooncoder.secret_is_sealed(v) {
+    let plain = @mooncoder.secret_unprotect(v)
+    if plain != "" {
+      return plain
+    }
+    // 换机器/换用户/数据损坏：保留密文（下次保存时原样写回，不丢原始数据），
+    // 但本次运行时视该字段为空，并记录位置供启动时提示。
+    let slot = id + "/" + key
+    let first = g_secret_broken.val.get(slot) is None
+    g_secret_broken.val.set(slot, true)
+    if first {
+      @mooncoder.log_append(
+        "集成凭据无法解密：" + slot +
+        "（DPAPI 密文属于其他电脑/账户），请在设置中重新输入后保存",
+      )
+    }
+    ""
+  } else {
+    // 明文 = 用户重新输入过（或历史明文配置），清掉此前的失败标记。
+    g_secret_broken.val.remove(id + "/" + key)
+    v
+  }
+}
+
+///|
+/// 某个平台是否有解不开的凭据字段，返回逗号分隔的字段名（无 = 空串）。
+fn desktop_integration_broken_fields(id : String) -> String {
+  let sb = StringBuilder()
+  let fields = match @clients.integration_provider(id) {
+    Some(p) => p.fields
+    None => []
+  }
+  for f in fields {
+    if g_secret_broken.val.get(id + "/" + f.key) is Some(_) {
+      if sb.to_string() != "" {
+        sb.write_string(", ")
+      }
+      sb.write_string(f.key)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn desktop_integration_secret_sealed(v : String) -> String {
+  if v == "" || @mooncoder.secret_is_sealed(v) {
+    return v
+  }
+  let enc = @mooncoder.secret_protect(v)
+  if enc == "" {
+    g_pref_secret_fallback.val = true
+    v
+  } else {
+    enc
+  }
+}
+
+///|
+fn desktop_draft_integration_enabled(sd : SettingsDraft, id : String) -> Bool {
+  match sd.integration_enabled.get(id) {
+    Some(v) => v
+    None => false
+  }
+}
+
+///|
+fn desktop_draft_integration_mirror(sd : SettingsDraft, id : String) -> Bool {
+  match sd.integration_mirror.get(id) {
+    Some(v) => v
+    None => desktop_integration_mirror_default()
+  }
+}
+
+///|
+fn desktop_draft_integration_value(
+  sd : SettingsDraft,
+  id : String,
+  key : String,
+) -> String {
+  match sd.integration_values.get(id + "/" + key) {
+    Some(v) => v
+    None => ""
+  }
+}
+
+///|
+/// 保存时统一 trim，避免前后空格进入凭据。
+///
+/// 凭据字段的「留空」= 不修改：把盘上原有密文原样写回（包括解不开的那种）。
+/// 否则用户在密文解不开时随手点一次保存，密文就被空串覆盖 —— 原始数据丢了，
+/// 设置面板的「无法解密，请重新输入」红字也会跟着消失，看起来像配置莫名丢失。
+fn desktop_trim_integration_values(
+  sd : SettingsDraft,
+  prefs : UiPrefs,
+) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  for p in @clients.integration_providers() {
+    for f in p.fields {
+      let slot = p.id + "/" + f.key
+      let v = desktop_draft_integration_value(sd, p.id, f.key).trim().to_owned()
+      if f.secret {
+        let stored = desktop_ui_integration_value(prefs, p.id, f.key)
+        if v == "" && @mooncoder.secret_is_sealed(stored) {
+          out.set(slot, stored)
+        } else if v == "" {
+          out.set(slot, "")
+        } else if @mooncoder.secret_is_sealed(v) {
+          out.set(slot, v)
+        } else {
+          // 用户重新输入了明文：恢复成功（标记清掉），落盘前统一密封
+          g_secret_broken.val.remove(slot)
+          out.set(slot, desktop_integration_secret_sealed(v))
+        }
+      } else {
+        out.set(slot, v)
+      }
+    }
+  }
+  out
+}
+
+///|
+/// 某个平台当前的字段值集合（供 create() 使用）。
+fn desktop_integration_values_for(
+  ui : UiPrefs,
+  id : String,
+) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  match @clients.integration_provider(id) {
+    Some(p) =>
+      for f in p.fields {
+        let raw = desktop_ui_integration_value(ui, id, f.key)
+        out.set(
+          f.key,
+          if f.secret {
+            // 盘上是密文，客户端要的是明文（解不开 → 空 = 视为未配置）
+            desktop_integration_secret_plain(id, f.key, raw)
+          } else {
+            raw
+          },
+        )
+      }
+    None => ()
+  }
+  out
+}
+
+///|
+/// 设置面板里的「可编辑值」：已密封的凭据读成空 —— 输入框里既不该出现
+/// `dpapi1:` 密文，也不该把明文摊在屏幕上；留空 = 不修改。
+fn desktop_editable_integration_values(prefs : UiPrefs) -> Map[String, String] {
+  let out = desktop_clone_str_map(prefs.integration_values)
+  for p in @clients.integration_providers() {
+    for f in p.fields {
+      if f.secret &&
+        @mooncoder.secret_is_sealed(
+          desktop_ui_integration_value(prefs, p.id, f.key),
+        ) {
+        out.set(p.id + "/" + f.key, "")
+      }
+    }
+  }
+  out
+}
+
+///|
+/// 集成字段的全局索引（设置面板复用同一个 field 光标状态）。
+/// 从 20 开始，按 provider 顺序连续分配。
+fn desktop_integration_field_index(id : String, key : String) -> Int {
+  let mut idx = 20
+  for p in @clients.integration_providers() {
+    for f in p.fields {
+      if p.id == id && f.key == key {
+        return idx
+      }
+      idx += 1
+    }
+  }
+  -1
+}
+
+///|
+/// 反查字段索引对应的 (provider id, 字段 key, 是否密钥)。
+fn desktop_integration_field_target(fidx : Int) -> (String, String, Bool)? {
+  let mut idx = 20
+  for p in @clients.integration_providers() {
+    for f in p.fields {
+      if idx == fidx {
+        return Some((p.id, f.key, f.secret))
+      }
+      idx += 1
+    }
+  }
+  None
+}
+
+///|
+/// 集成分区的动态高度：标题/开关/字段 + 说明 + 镜像行（按内容宽度自动换行）。
+fn desktop_integration_section_height(content_w : Double) -> Double {
+  let mut h = 0.0
+  // 与 emit 侧一致：宽面板字段两列排布
+  let cols = if content_w >= 520.0 { 2 } else { 1 }
+  for p in @clients.integration_providers() {
+    let rows = (p.fields.length() + cols - 1) / cols
+    h += 30.0 + 48.0 + rows.to_double() * 54.0
+  }
+  // 底部说明 + 镜像开关行
+  h += 38.0
+  let mut rows = 1
+  let mut x = 120.0
+  for p in @clients.integration_providers() {
+    let w = desktop_text_width(p.name, 10.0) + 34.0
+    if x + w > content_w && x > 0.0 {
+      rows += 1
+      x = 0.0
+    }
+    x += w + 8.0
+  }
+  h + (rows - 1).to_double() * 28.0 + 34.0
 }
 
 ///|
@@ -519,30 +941,22 @@ fn desktop_settings_draft(prefs : UiPrefs) -> SettingsDraft {
     edit_key: "",
     multi_agent: prefs.multi_agent,
     auto_verify: prefs.auto_verify,
+    executors: prefs.executors,
+    max_fix_rounds: prefs.max_fix_rounds,
+    planner_tool_rounds: prefs.planner_tool_rounds,
+    tool_rounds: prefs.tool_rounds,
     plugin_disabled: desktop_clone_models(prefs.plugin_disabled),
+    integration_enabled: desktop_clone_bool_map(prefs.integration_enabled),
+    integration_mirror: desktop_clone_bool_map(prefs.integration_mirror),
+    integration_values: desktop_editable_integration_values(prefs),
+    context: desktop_clone_str_map(prefs.context),
   }
 }
 
 ///|
-fn desktop_model_index(models : Array[String], model : String) -> Int {
-  let mut idx = -1
-  for i, m in models {
-    if m == model {
-      idx = i
-    }
-  }
-  idx
-}
-
-///|
-/// UI 配置读取路径：exe 旁优先，兼容旧版 dist 固定路径。
+/// UI 配置读取路径：始终在 exe 旁（不再回退到某台机器上的固定绝对路径）。
 fn desktop_ui_config_path(exe_dir : String) -> String {
-  let beside_exe = exe_dir + "\\mooncoder-ui.json"
-  if @mooncoder.js_path_exists(beside_exe) {
-    beside_exe
-  } else {
-    "D:\\mooncoder\\dist\\mooncoder-ui.json"
-  }
+  exe_dir + "\\mooncoder-ui.json"
 }
 
 ///|
@@ -555,6 +969,9 @@ fn desktop_ui_config_write_path(exe_dir : String) -> String {
 /// Load prefs; every missing/malformed field falls back to defaults.
 fn desktop_load_ui(exe_dir : String) -> UiPrefs {
   let path = desktop_ui_config_path(exe_dir)
+  // 并行执行者默认 = CPU 逻辑核数（1-8）
+  let cpu_parts = desktop_tasks_scan_ints(@mooncoder.js_env_get("NUMBER_OF_PROCESSORS"))
+  let ncpu = if cpu_parts.length() > 0 { cpu_parts[0] } else { 4 }
   let mut prefs = UiPrefs::{
     theme: "default",
     base_url: DEFAULT_BASE_URL,
@@ -564,8 +981,16 @@ fn desktop_load_ui(exe_dir : String) -> UiPrefs {
     workdir: "",
     dangerous: desktop_default_dangerous(),
     multi_agent: false,
-    auto_verify: true,
+    auto_verify: false,
+    executors: ncpu.clamp(min=1, max=8),
+    max_fix_rounds: 2,
+    planner_tool_rounds: @mooncoder.DEFAULT_PLANNER_TOOL_ROUNDS,
+    tool_rounds: @mooncoder.DEFAULT_MAX_TOOL_ROUNDS,
     plugin_disabled: [],
+    integration_enabled: Map([]),
+    integration_mirror: Map([]),
+    integration_values: Map([]),
+    context: desktop_context_defaults(),
   }
   let content = @mooncoder.js_read_file(path)
   if content.has_prefix("ERROR") {
@@ -576,90 +1001,98 @@ fn desktop_load_ui(exe_dir : String) -> UiPrefs {
   }
   match parsed {
     @json.Object(map) => {
-      match map.get("theme") {
-        Some(@json.String(s)) if s != "" => prefs = { ..prefs, theme: s }
-        _ => ()
-      }
-      match map.get("base_url") {
-        Some(@json.String(s)) if s != "" => prefs = { ..prefs, base_url: s }
-        _ => ()
-      }
-      match map.get("model") {
-        Some(@json.String(s)) if s != "" => prefs = { ..prefs, model: s }
-        _ => ()
-      }
-      match map.get("api_key") {
-        Some(@json.String(s)) => prefs = { ..prefs, api_key: s }
-        _ => ()
-      }
-      match map.get("models") {
-        Some(@json.Array(items)) => {
-          let arr : Array[String] = []
-          for it in items {
-            match it {
-              @json.String(s) if s != "" => arr.push(s)
-              _ => ()
-            }
+      // 旧文件的明文 api_key 是否需要迁移（读入后立刻加密回写）
+      let mut legacy_secret = false
+      // 顶层标量 / 数组：表驱动（settings_spec.mbt 的 desktop_pref_specs）。
+      // 新增一个字段只需在那张表里加一行，写盘 / 读盘共用同一张表。
+      prefs = desktop_pref_apply_section(prefs, map, "")
+      // 旧文件兼容：schema_version <= 2 的 api_key 是明文。读入后立刻加密
+      // 回写（见本函数末尾），用户不用重新输入密钥。
+      if prefs.api_key == "" {
+        match map.get("api_key") {
+          Some(@json.String(sLegal)) if sLegal != "" => {
+            prefs = { ..prefs, api_key: sLegal }
+            legacy_secret = true
           }
-          if arr.length() > 0 {
-            prefs = { ..prefs, models: arr }
-          }
+          _ => ()
         }
-        _ => ()
       }
-      match map.get("workdir") {
-        Some(@json.String(s)) => prefs = { ..prefs, workdir: s }
-        _ => ()
-      }
+      // 权限：表驱动（dangerous 允许为空 = 全部免确认）
       match map.get("permissions") {
         Some(@json.Object(pm)) =>
-          match pm.get("dangerous") {
-            Some(@json.Array(items)) => {
-              let arr : Array[String] = []
-              for it in items {
-                match it {
-                  @json.String(s) if s != "" => arr.push(s)
+          prefs = desktop_pref_apply_section(prefs, pm, "permissions")
+        _ => ()
+      }
+      // 多 Agent 协同 / 自动验证：表驱动
+      match map.get("collaboration") {
+        Some(@json.Object(cm)) =>
+          prefs = desktop_pref_apply_section(prefs, cm, "collaboration")
+        _ => ()
+      }
+      // 插件启用覆盖（用户禁用名单）：表驱动
+      match map.get("plugins") {
+        Some(@json.Object(pm)) => prefs = desktop_pref_apply_section(prefs, pm, "plugins")
+        _ => ()
+      }
+      // 外部平台集成（可插拔：旧格式兼容 + 新 clients 段）
+      match map.get("integrations") {
+        Some(@json.Object(im)) => {
+          desktop_load_legacy_integrations(prefs, im)
+          match im.get("clients") {
+            Some(@json.Object(cm)) =>
+              for spec in @clients.integration_providers() {
+                match cm.get(spec.id) {
+                  Some(@json.Object(entry)) => {
+                    match entry.get("enabled") {
+                      Some(@json.True) =>
+                        prefs.integration_enabled.set(spec.id, true)
+                      Some(@json.False) =>
+                        prefs.integration_enabled.set(spec.id, false)
+                      _ => ()
+                    }
+                    match entry.get("mirror") {
+                      Some(@json.True) =>
+                        prefs.integration_mirror.set(spec.id, true)
+                      Some(@json.False) =>
+                        prefs.integration_mirror.set(spec.id, false)
+                      _ => ()
+                    }
+                    match entry.get("fields") {
+                      Some(@json.Object(fm)) =>
+                        for f in spec.fields {
+                          match fm.get(f.key) {
+                            Some(@json.String(s)) => {
+                              // 原值原样保留（可能是 DPAPI 密文）：解不开也不能丢，
+                              // 保存时要能原样写回，设置面板的红字提示也靠它。
+                              prefs.integration_values.set(spec.id + "/" + f.key, s)
+                              if f.secret {
+                                // 只探测一次：解不开就在 g_secret_broken 留标记，
+                                // 面板据此把标签标红（提示重新输入）。
+                                let _ = desktop_integration_secret_plain(
+                                  spec.id,
+                                  f.key,
+                                  s,
+                                )
+                              }
+                            }
+                            _ => ()
+                          }
+                        }
+                      _ => ()
+                    }
+                  }
                   _ => ()
                 }
               }
-              prefs = { ..prefs, dangerous: arr } // 允许清空（全部免确认）
-            }
-            _ => ()
-          }
-        _ => ()
-      }
-      // 多 Agent 协同 / 自动验证
-      match map.get("collaboration") {
-        Some(@json.Object(cm)) => {
-          match cm.get("multi_agent") {
-            Some(@json.True) => prefs = { ..prefs, multi_agent: true }
-            Some(@json.False) => prefs = { ..prefs, multi_agent: false }
-            _ => ()
-          }
-          match cm.get("auto_verify") {
-            Some(@json.True) => prefs = { ..prefs, auto_verify: true }
-            Some(@json.False) => prefs = { ..prefs, auto_verify: false }
             _ => ()
           }
         }
         _ => ()
       }
-      // 插件启用覆盖（用户禁用名单）
-      match map.get("plugins") {
-        Some(@json.Object(pm)) =>
-          match pm.get("disabled") {
-            Some(@json.Array(items)) => {
-              let arr : Array[String] = []
-              for it in items {
-                match it {
-                  @json.String(s) if s != "" => arr.push(s)
-                  _ => ()
-                }
-              }
-              prefs = { ..prefs, plugin_disabled: arr }
-            }
-            _ => ()
-          }
+      // 会话设置：表驱动解析（新增项只需改 desktop_context_specs）
+      match map.get("context") {
+        Some(@json.Object(cm)) =>
+          prefs = { ..prefs, context: desktop_context_from_json(cm) }
         _ => ()
       }
       // 显示名归一化：同 model ID 多厂商条目各自 name 必须唯一——
@@ -696,9 +1129,7 @@ fn desktop_load_ui(exe_dir : String) -> UiPrefs {
       @mooncoder.log_append("load 归一化: model=\{prefs.model} entries=\{prefs.models.length()}")
       for m in prefs.models {
         let dm = desktop_model_display(m)
-        let raw_len = m.length()
-        let cut = if raw_len > 80 { 80 } else { raw_len }
-        @mooncoder.log_append("  entry: \{dm} | raw=\{@mooncoder.js_substr(m, 0, cut)}")
+        @mooncoder.log_append("  entry: \{dm}")
       }
       // make sure the persisted model is selectable in the dropdown
       let mut found = false
@@ -710,6 +1141,11 @@ fn desktop_load_ui(exe_dir : String) -> UiPrefs {
       if !found {
         prefs.models.push(prefs.model)
       }
+      if legacy_secret {
+        // 一次性迁移：立刻以 DPAPI 密文回写，下次启动文件里就没有明文了。
+        desktop_save_ui(exe_dir, prefs)
+        @mooncoder.log_append("ui.json: api_key 已从明文迁移为 DPAPI 加密")
+      }
     }
     _ => ()
   }
@@ -717,305 +1153,99 @@ fn desktop_load_ui(exe_dir : String) -> UiPrefs {
 }
 
 ///|
-fn desktop_save_ui(exe_dir : String, prefs : UiPrefs) -> Unit {
+///|
+/// 整个 ui.json 的文本（不落盘）。`desktop_save_ui` 只负责原子写。
+///
+/// 单独抽出来是为了能在测试里直接 `@json.parse` 这份文本——审计 P2-5 引入
+/// 表驱动后，这里一度把分区名拼成了 `,""permissions":{`（`json_escape` 自带
+/// 引号），顶层首字段也漏了逗号，产出的是**非法 JSON**，而当时的往返测试自己
+/// 拼了同样的串所以照样通过。序列化必须能被真实解析器验证。
+fn desktop_ui_document(prefs : UiPrefs) -> String {
   let sb = StringBuilder()
-  sb.write_string("{\"theme\":")
-  sb.write_string(@mooncoder.json_escape(prefs.theme))
-  sb.write_string(",\"base_url\":")
-  sb.write_string(@mooncoder.json_escape(prefs.base_url))
-  sb.write_string(",\"model\":")
-  sb.write_string(@mooncoder.json_escape(prefs.model))
-  sb.write_string(",\"api_key\":")
-  sb.write_string(@mooncoder.json_escape(prefs.api_key))
-  sb.write_string(",\"models\":[")
-  for i, m in prefs.models {
-    if i > 0 {
+  sb.write_string("{\"schema_version\":3")
+  // 审计 P2：字段一律来自 settings_spec.mbt 的 desktop_pref_specs()。
+  // 写与读共用同一张表 —— 新增设置只在表里加一行，两侧都不会漏。
+  for section in desktop_pref_sections() {
+    if section == "" {
+      // 顶层字段紧跟在 schema_version 后面，首字段也要带逗号
+      desktop_pref_write_section(sb, prefs, "", true)
+    } else {
       sb.write_string(",")
-    }
-    sb.write_string(@mooncoder.json_escape(m))
-  }
-  sb.write_string("],\"workdir\":")
-  sb.write_string(@mooncoder.json_escape(prefs.workdir))
-  sb.write_string(",\"permissions\":{\"dangerous\":[")
-  for i, d in prefs.dangerous {
-    if i > 0 {
-      sb.write_string(",")
-    }
-    sb.write_string(@mooncoder.json_escape(d))
-  }
-  sb.write_string("]}")
-  sb.write_string(",\"collaboration\":{\"multi_agent\":")
-  sb.write_string(if prefs.multi_agent { "true" } else { "false" })
-  sb.write_string(",\"auto_verify\":")
-  sb.write_string(if prefs.auto_verify { "true" } else { "false" })
-  sb.write_string("}")
-  sb.write_string(",\"plugins\":{\"disabled\":[")
-  for i, d in prefs.plugin_disabled {
-    if i > 0 {
-      sb.write_string(",")
-    }
-    sb.write_string(@mooncoder.json_escape(d))
-  }
-  sb.write_string("]}")
-  sb.write_string("}")
-  @mooncoder.js_write_file(exe_dir + "\\mooncoder-ui.json", sb.to_string())
-}
-
-///|
-/// ---- Persisted sessions (mooncoder-sessions.json) ----
-
-///|
-struct Session {
-  mut title : String
-  msgs : Array[ChatMsg]
-  id : Int // 会话唯一标识（防御纵深：流式任务绑定发起时的会话 id）
-  mut generating : Bool // 每会话独立生成状态（替代全局 busy）
-  mut stop_requested : Bool // ⏹ 停止标志（流式循环检查点安全退出）
-  parent : Int // 0 = 根会话；否则为父会话 id（多智能体子会话）
-  agent_name : String // 子智能体名称（空 = 普通会话 / 主会话）
-  mut summary : String // 早期消息压缩摘要（不丢关键信息）
-  mut compressed_upto : Int // 已折叠进摘要的消息条数（前缀长度）
-  created : Double // 创建时间（ms，用于侧栏“刚刚 / N 分钟前”）
-  mut workdir : String // 该会话绑定的工作区（工作区跟随会话；空 = 继承全局）
-}
-
-///|
-/// 全局会话 id 计数器（加载时取已有最大值继续递增）。
-let g_session_id_next : Ref[Int] = Ref(1)
-
-///|
-/// 新建会话（自动分配 id / 创建时间）。
-fn desktop_session_new(title : String, parent : Int, agent_name : String, workdir : String) -> Session {
-  let s = Session::{
-    title,
-    msgs: [],
-    id: g_session_id_next.val,
-    generating: false,
-    stop_requested: false,
-    parent,
-    agent_name,
-    summary: "",
-    compressed_upto: 0,
-    created: @mooncoder.js_now_ms(),
-    workdir,
-  }
-  g_session_id_next.val += 1
-  s
-}
-
-///|
-fn desktop_session_title(msgs : Array[ChatMsg]) -> String {
-  for m in msgs {
-    if m.role == "user" {
-      let buf = StringBuilder()
-      let mut n = 0
-      for ch in m.text {
-        if n >= 20 {
-          break
-        }
-        buf.write_char(ch)
-        n += 1
-      }
-      let s = buf.to_string().trim().to_owned()
-      if s != "" {
-        return s
-      }
-    }
-  }
-  "新会话"
-}
-
-///|
-/// Load persisted sessions; any malformed content silently falls back to one
-/// empty session. Never crashes.
-fn desktop_load_sessions() -> (Array[Session], Int) {
-  let sessions : Array[Session] = []
-  let mut active = 0
-  let content = @mooncoder.js_read_file(g_sessions_path.val)
-  if !content.has_prefix("ERROR") {
-    let parsed : @json.Json? = try {
-      Some(@json.parse(content))
-    } catch {
-      _ => None
-    }
-    match parsed {
-      Some(@json.Object(map)) => {
-        match map.get("active") {
-          Some(@json.Number(n)) => active = n.to_int()
-          _ => ()
-        }
-        match map.get("sessions") {
-          Some(@json.Array(items)) =>
-            for it in items {
-              match it {
-                @json.Object(sm) => {
-                  let mut title = "新会话"
-                  match sm.get("title") {
-                    Some(@json.String(s)) => title = s
-                    _ => ()
-                  }
-                  // 会话 id：持久化以保证父子会话关系在重启后仍然有效。
-                  let mut sid = g_session_id_next.val
-                  match sm.get("id") {
-                    Some(@json.Number(n)) => sid = n.to_int()
-                    _ => ()
-                  }
-                  if sid >= g_session_id_next.val {
-                    g_session_id_next.val = sid + 1
-                  }
-                  let mut parent = 0
-                  match sm.get("parent") {
-                    Some(@json.Number(n)) => parent = n.to_int()
-                    _ => ()
-                  }
-                  let mut agent_name = ""
-                  match sm.get("agent") {
-                    Some(@json.String(s)) => agent_name = s
-                    _ => ()
-                  }
-                  let mut summary = ""
-                  match sm.get("summary") {
-                    Some(@json.String(s)) => summary = s
-                    _ => ()
-                  }
-                  let mut compressed_upto = 0
-                  match sm.get("compressed_upto") {
-                    Some(@json.Number(n)) => compressed_upto = n.to_int()
-                    _ => ()
-                  }
-                  let mut created = 0.0
-                  match sm.get("created") {
-                    Some(@json.Number(n)) => created = n
-                    _ => ()
-                  }
-                  let mut workdir = ""
-                  match sm.get("workdir") {
-                    Some(@json.String(s)) => workdir = s
-                    _ => ()
-                  }
-                  let msgs : Array[ChatMsg] = []
-                  match sm.get("msgs") {
-                    Some(@json.Array(ms)) =>
-                      for m in ms {
-                        match m {
-                          @json.Object(mm) => {
-                            let mut role = "sys"
-                            let mut text = ""
-                            match mm.get("role") {
-                              Some(@json.String(s)) => role = s
-                              _ => ()
-                            }
-                            match mm.get("text") {
-                              Some(@json.String(s)) => text = s
-                              _ => ()
-                            }
-                            let mut agent = ""
-                            match mm.get("agent") {
-                              Some(@json.String(s)) => agent = s
-                              _ => ()
-                            }
-                            if agent != "" {
-                              msgs.push(desktop_agent_msg(agent, text))
-                            } else {
-                              msgs.push(desktop_msg(role, text))
-                            }
-                          }
-                          _ => ()
-                        }
-                      }
-                    _ => ()
-                  }
-                  sessions.push(Session::{
-                    title,
-                    msgs,
-                    id: sid,
-                    generating: false,
-                    stop_requested: false,
-                    parent,
-                    agent_name,
-                    summary,
-                    compressed_upto,
-                    created,
-                    workdir,
-                  })
-                }
-                _ => ()
-              }
-            }
-          _ => ()
-        }
-      }
-      _ => ()
-    }
-  }
-  if sessions.length() == 0 {
-    sessions.push(desktop_session_new("新会话", 0, "", ""))
-    active = 0
-  }
-  if active < 0 || active >= sessions.length() {
-    active = sessions.length() - 1
-  }
-  (sessions, active)
-}
-
-///|
-/// Serialize sessions; write failures are silently ignored.
-fn desktop_save_sessions(sessions : Array[Session], active : Int) -> Unit {
-  let sb = StringBuilder()
-  sb.write_string("{\"active\":")
-  sb.write_string(active.to_string())
-  sb.write_string(",\"sessions\":[")
-  for i, s in sessions {
-    if i > 0 {
-      sb.write_string(",")
-    }
-    sb.write_string("{\"title\":")
-    sb.write_string(@mooncoder.json_escape(s.title))
-    sb.write_string(",\"id\":")
-    sb.write_string(s.id.to_string())
-    if s.parent != 0 {
-      sb.write_string(",\"parent\":")
-      sb.write_string(s.parent.to_string())
-    }
-    if s.agent_name != "" {
-      sb.write_string(",\"agent\":")
-      sb.write_string(@mooncoder.json_escape(s.agent_name))
-    }
-    if s.summary != "" {
-      sb.write_string(",\"summary\":")
-      sb.write_string(@mooncoder.json_escape(s.summary))
-      sb.write_string(",\"compressed_upto\":")
-      sb.write_string(s.compressed_upto.to_string())
-    }
-    if s.created > 0.0 {
-      sb.write_string(",\"created\":")
-      sb.write_string(s.created.to_int().to_string())
-    }
-    if s.workdir != "" {
-      sb.write_string(",\"workdir\":")
-      sb.write_string(@mooncoder.json_escape(s.workdir))
-    }
-    sb.write_string(",\"msgs\":[")
-    for j, m in s.msgs {
-      if j > 0 {
-        sb.write_string(",")
-      }
-      sb.write_string("{\"role\":")
-      sb.write_string(@mooncoder.json_escape(m.role))
-      sb.write_string(",\"text\":")
-      sb.write_string(@mooncoder.json_escape(m.text))
-      if m.agent != "" {
-        sb.write_string(",\"agent\":")
-        sb.write_string(@mooncoder.json_escape(m.agent))
-      }
+      // json_escape 自带两侧引号，不能再手写一对
+      sb.write_string(@mooncoder.json_escape(section))
+      sb.write_string(":{")
+      desktop_pref_write_section(sb, prefs, section, false)
       sb.write_string("}")
     }
-    sb.write_string("]}")
   }
-  sb.write_string("]}")
-  // H3: 原子写（tmp + MoveFileExW），写中途崩溃不再损坏 sessions.json
-  @mooncoder.js_write_file_atomic(g_sessions_write_path.val, sb.to_string())
+  // DPAPI 不可用（组策略禁掉）时的明文回落标记；正常路径不会出现这个键。
+  if g_pref_secret_fallback.val {
+    sb.write_string(",\"api_key_plain\":true")
+  }
+  // 外部平台集成：统一写 clients 段。旧的 feishu_* / weaver_* 平铺字段不再
+  // 写出（读取侧仍兼容老文件），新增平台只认 clients。
+  sb.write_string(",\"integrations\":{\"clients\":{")
+  // 通用格式：新增平台自动落盘，无需再改这里。
+  let mut first_provider = true
+  for p in @clients.integration_providers() {
+    if !first_provider {
+      sb.write_string(",")
+    }
+    first_provider = false
+    sb.write_string(@mooncoder.json_escape(p.id))
+    sb.write_string(":{\"enabled\":")
+    sb.write_string(
+      if desktop_ui_integration_enabled(prefs, p.id) {
+        "true"
+      } else {
+        "false"
+      },
+    )
+    sb.write_string(",\"mirror\":")
+    sb.write_string(
+      if desktop_ui_integration_mirror(prefs, p.id) {
+        "true"
+      } else {
+        "false"
+      },
+    )
+    sb.write_string(",\"fields\":{")
+    let mut first_field = true
+    for f in p.fields {
+      if !first_field {
+        sb.write_string(",")
+      }
+      first_field = false
+      sb.write_string(@mooncoder.json_escape(f.key))
+      sb.write_string(":")
+      let raw = desktop_ui_integration_value(prefs, p.id, f.key)
+      sb.write_string(
+        @mooncoder.json_escape(
+          if f.secret {
+            desktop_integration_secret_sealed(raw)
+          } else {
+            raw
+          },
+        ),
+      )
+    }
+    sb.write_string("}}")
+  }
+  sb.write_string("}}")
+  sb.write_string(",\"context\":{")
+  sb.write_string(desktop_context_to_json(prefs.context))
+  sb.write_string("}")
+  sb.write_string("}")
+  sb.to_string()
 }
+
+///|
+fn desktop_save_ui(exe_dir : String, prefs : UiPrefs) -> Unit {
+  let text = desktop_ui_document(prefs)
+  // 原子写：含 API key，写中途崩溃不能留下半截配置（审计 P1-7）
+  @mooncoder.js_write_file_atomic(desktop_ui_config_write_path(exe_dir), text)
+}
+
 
 ///|
 /// ---- App state ----
@@ -1045,36 +1275,11 @@ fn desktop_any_generating(st : AppState) -> Int {
 }
 
 ///|
-struct ChatMsg {
-  role : String // "user" | "ai" | "sys"
-  mut text : String
-  mut reasoning : String // streaming 思考链（GLM reasoning_content）
-  mut show_reasoning : Bool
-  tool_log : Array[String] // 工具调用折叠区条目
-  mut show_tools : Bool
-  agent : String // 多 Agent 协同时的子 Agent 名称（空 = 普通消息）
-}
-
-///|
 /// Cached wrap result. The cache key is a stable message slot, so streaming
 /// deltas replace one entry instead of allocating a full-text key per frame.
 struct WrapEntry {
   text : String
   lines : Array[String]
-}
-
-///|
-/// Full-value ChatMsg constructor with defaults for old persisted data.
-fn desktop_msg(role : String, text : String) -> ChatMsg {
-  { role, text, reasoning: "", show_reasoning: false, tool_log: [], show_tools: true, agent: "" }
-}
-
-///|
-/// Message authored by one sub-agent of the collaboration pipeline. The agent
-/// label is rendered above the bubble so each sub-agent transcript can be read
-/// separately (planner / executor / verifier / fixer / reviewer).
-fn desktop_agent_msg(agent : String, text : String) -> ChatMsg {
-  { role: "ai", text, reasoning: "", show_reasoning: false, tool_log: [], show_tools: true, agent }
 }
 
 ///|
@@ -1128,7 +1333,7 @@ fn desktop_session_chars(msgs : Array[ChatMsg]) -> Int {
 ///|
 /// 生成“早期消息摘要”：确定性抽取，不依赖网络，保留用户意图、助手结论与
 /// 各子智能体的关键输出。已有摘要会作为“更早”段落继续保留。
-fn desktop_build_session_summary(s : Session, upto : Int) -> String {
+fn desktop_build_session_summary(s : Session, upto : Int, cap : Int) -> String {
   let sb = StringBuilder()
   if s.summary != "" {
     sb.write_string(s.summary)
@@ -1155,7 +1360,7 @@ fn desktop_build_session_summary(s : Session, upto : Int) -> String {
   }
   let text = sb.to_string().trim().to_owned()
   // 摘要本身也要封顶，避免无限增长；保留最近（更有用）的部分。
-  let cap = 4000
+  let cap = cap.clamp(min=500, max=50000)
   if desktop_char_count(text) > cap {
     @mooncoder.js_substr(text, desktop_char_count(text) - cap, cap)
   } else {
@@ -1164,37 +1369,208 @@ fn desktop_build_session_summary(s : Session, upto : Int) -> String {
 }
 
 ///|
-/// 会话过大时自动压缩：把较早消息折叠成摘要，最近 8 条保留原文。
-/// 原始消息仍完整保留在会话记录里（转录区可查看），只是不再全部发给模型。
-fn desktop_maybe_compress(ctx : DesktopCtx, session_id : Int) -> Unit {
-  let total = {
-    let mut t = 0
-    for s in ctx.state.val.sessions {
-      if s.id == session_id {
-        t = desktop_session_chars(s.msgs) + desktop_char_count(s.summary)
+/// 摘要生成方式："model" 用当前模型压缩，其余一律走本地确定性抽取。
+fn desktop_summary_mode(ui : UiPrefs) -> String {
+  if desktop_ctx_raw(ui.context, "summary_mode") == "model" {
+    "model"
+  } else {
+    "local"
+  }
+}
+
+///|
+/// 模型摘要的输入预算（字符）：待折叠原文拼成转录后超过该值就只留尾部。
+const SUMMARY_INPUT_BUDGET : Int = 12000
+
+///|
+/// 待折叠消息 → 纯文本转录，作为模型摘要的输入。单条截断 1200 字符，
+/// 总量超预算时保留尾部（越新越有信息量）。
+fn desktop_fold_transcript(ctx : DesktopCtx, sid : Int, upto : Int) -> String {
+  let sb = StringBuilder()
+  let sessions = ctx.state.val.sessions
+  let idx = desktop_session_index(ctx.state.val, sid)
+  if idx >= 0 {
+    let s = sessions[idx]
+    let mut i = s.compressed_upto
+    while i < upto && i < s.msgs.length() {
+      let m = s.msgs[i]
+      let body = m.text.trim().to_owned()
+      if body != "" && m.role != "sys" {
+        if m.agent != "" {
+          sb.write_string("[" + m.agent + "] ")
+        } else if m.role == "user" {
+          sb.write_string("用户: ")
+        } else {
+          sb.write_string("助手: ")
+        }
+        sb.write_string(desktop_clip_chars(body, 1200))
+        sb.write_string("\n")
       }
+      i += 1
     }
+  }
+  let text = sb.to_string()
+  let n = desktop_char_count(text)
+  if n > SUMMARY_INPUT_BUDGET {
+    @mooncoder.js_substr(text, n - SUMMARY_INPUT_BUDGET, SUMMARY_INPUT_BUDGET)
+  } else {
+    text
+  }
+}
+
+///|
+/// 模型摘要提示词。已有摘要作为"更早的对话"一并交给模型，多轮压缩不丢信息。
+fn desktop_model_summary_prompt(
+  prev : String,
+  transcript : String,
+  cap : Int,
+) -> (String, String) {
+  let system = "你是会话压缩器。把用户给出的较早对话压缩成一段中文摘要，供后续对话作为背景。" +
+    "要求：1) 保留用户目标与约束、已确认的决定、关键文件路径与代码片段、执行过的命令、未完成事项；" +
+    "2) 删除寒暄、重复与过程性废话；3) 只输出摘要正文，不要标题、不要额外解释；" +
+    "4) 全文不超过 " + cap.to_string() + " 字。"
+  let user = if prev == "" {
+    "【需要压缩的对话】\n" + transcript
+  } else {
+    "【已有摘要（更早的对话）】\n" + prev + "\n\n【需要压缩的对话】\n" + transcript
+  }
+  (system, user)
+}
+
+///|
+/// 模型摘要收尾：去空白并按上限截断（摘要的开头最有价值，保留头部）。
+fn desktop_fit_summary(text : String, cap : Int) -> String {
+  let t = text.trim().to_owned()
+  let cap = cap.clamp(min=500, max=50000)
+  if desktop_char_count(t) > cap {
+    @mooncoder.js_substr(t, 0, cap) + "…"
+  } else {
     t
   }
-  if total <= 16000 {
-    return
+}
+
+///|
+/// 本地确定性摘要（给定会话与折叠边界）。
+fn desktop_local_summary_for(ctx : DesktopCtx, sid : Int, upto : Int, cap : Int) -> String {
+  let idx = desktop_session_index(ctx.state.val, sid)
+  if idx < 0 {
+    ""
+  } else {
+    desktop_build_session_summary(ctx.state.val.sessions[idx], upto, cap)
   }
-  for s in ctx.state.val.sessions {
-    if s.id == session_id {
-      let keep = 8
-      let upto = s.msgs.length() - keep
-      if upto > s.compressed_upto {
-        let summary = desktop_build_session_summary(s, upto)
-        if summary != "" {
-          s.summary = summary
-          s.compressed_upto = upto
-          @mooncoder.log_append(
-            "会话压缩: sid=\{s.id} 折叠前 \{upto} 条，摘要 \{desktop_char_count(summary)} 字，总字符 \{total}",
-          )
+}
+
+///|
+/// 把摘要落回会话。期间若压缩进度已被推进（并发的另一轮先完成）则放弃本次
+/// 结果，保证 compressed_upto 永远不回退、摘要不被旧内容覆盖。
+fn desktop_apply_summary(
+  ctx : DesktopCtx,
+  sid : Int,
+  upto : Int,
+  summary : String,
+) -> Bool {
+  if summary == "" {
+    return false
+  }
+  let idx = desktop_session_index(ctx.state.val, sid)
+  if idx < 0 {
+    return false
+  }
+  let s = ctx.state.val.sessions[idx]
+  if upto <= s.compressed_upto {
+    return false
+  }
+  s.summary = summary
+  s.compressed_upto = upto
+  true
+}
+
+///|
+/// 压缩某会话的早期消息（不判断阈值，由调用方决定时机）。
+/// 返回 0 = 无可压缩内容 / 1 = 已用本地摘要完成 / 2 = 已排队模型摘要。
+fn desktop_compress_session(ctx : DesktopCtx, sid : Int) -> Int {
+  let ui = ctx.ui.val
+  let keep = desktop_ctx_int(ui.context, "keep_recent")
+  let cap = desktop_ctx_int(ui.context, "summary_cap")
+  let idx = desktop_session_index(ctx.state.val, sid)
+  if idx < 0 {
+    return 0
+  }
+  let s = ctx.state.val.sessions[idx]
+  let upto = (s.msgs.length() - keep).clamp(min=0, max=s.msgs.length())
+  if upto <= s.compressed_upto {
+    return 0
+  }
+  let prev = s.summary
+  let total = desktop_session_chars(s.msgs) + desktop_char_count(s.summary)
+  // ---- 模型摘要：后台一次非流式请求，失败回落本地摘要 ----
+  if desktop_summary_mode(ui) == "model" {
+    match desktop_ui_config(ctx) {
+      Some(cfg) =>
+        match ctx.tg {
+          Some(tg) => {
+            let transcript = desktop_fold_transcript(ctx, sid, upto)
+            tg.spawn_bg(
+              async fn() {
+                let (sys, usr) = desktop_model_summary_prompt(prev, transcript, cap)
+                let summary = match @mooncoder.model_summary_once(cfg, sys, usr) {
+                  Ok(t) => desktop_fit_summary(t, cap)
+                  Err(e) => {
+                    @mooncoder.log_append(
+                      "模型摘要失败，回落本地摘要: sid=\{sid} \{e}",
+                    )
+                    desktop_local_summary_for(ctx, sid, upto, cap)
+                  }
+                }
+                if desktop_apply_summary(ctx, sid, upto, summary) {
+                  @mooncoder.log_append(
+                    "会话压缩(模型): sid=\{sid} 折叠 \{upto} 条，摘要 \{desktop_char_count(summary)} 字",
+                  )
+                  desktop_persist_sessions(ctx)
+                  desktop_repaint(ctx)
+                }
+              },
+              no_wait=true,
+              allow_failure=true,
+            )
+            @mooncoder.log_append("会话压缩(模型): sid=\{sid} 已排队，待摘要返回")
+            return 2
+          }
+          None => ()
         }
-      }
+      None => ()
     }
   }
+  // ---- 本地摘要：同步完成，离线可用 ----
+  let summary = desktop_local_summary_for(ctx, sid, upto, cap)
+  if desktop_apply_summary(ctx, sid, upto, summary) {
+    @mooncoder.log_append(
+      "会话压缩: sid=\{sid} 折叠前 \{upto} 条，摘要 \{desktop_char_count(summary)} 字，总字符 \{total}",
+    )
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// 会话过大时自动压缩：把较早消息折叠成摘要，最近 N 条保留原文。
+/// 原始消息仍完整保留在会话记录里（转录区可查看），只是不再全部发给模型。
+fn desktop_maybe_compress(ctx : DesktopCtx, session_id : Int) -> Unit {
+  if !desktop_ctx_bool(ctx.ui.val.context, "auto_compress") {
+    return
+  }
+  let threshold = desktop_ctx_int(ctx.ui.val.context, "threshold")
+  let idx = desktop_session_index(ctx.state.val, session_id)
+  if idx < 0 {
+    return
+  }
+  let total = desktop_session_chars(ctx.state.val.sessions[idx].msgs) +
+    desktop_char_count(ctx.state.val.sessions[idx].summary)
+  if total <= threshold {
+    return
+  }
+  ignore(desktop_compress_session(ctx, session_id))
 }
 
 ///|
@@ -1210,31 +1586,84 @@ fn desktop_child_count(st : AppState, parent_id : Int) -> Int {
 }
 
 ///|
+/// 某个父会话是否处于折叠状态（默认展开）。
+fn desktop_sidebar_collapsed(collapsed : Map[Int, Bool], id : Int) -> Bool {
+  match collapsed.get(id) {
+    Some(v) => v
+    None => false
+  }
+}
+
+///|
 /// 递归收集某会话的所有后代（按数组顺序），depth 从 1 开始。
+/// 父会话已折叠且未处于搜索展开状态时，跳过其整棵子树。
 fn desktop_collect_children(
   sessions : Array[Session],
   pid : Int,
   depth : Int,
+  collapsed : Map[Int, Bool],
+  expand_all : Bool,
   out : Array[(Int, Int)],
 ) -> Unit {
   for i, s in sessions {
     if s.parent == pid {
       out.push((i, depth))
-      desktop_collect_children(sessions, s.id, depth + 1, out)
+      if expand_all || !desktop_sidebar_collapsed(collapsed, s.id) {
+        desktop_collect_children(sessions, s.id, depth + 1, collapsed, expand_all, out)
+      }
     }
   }
 }
 
 ///|
+/// 侧栏实际要绘制的会话列表（父子顺序 + 搜索过滤 + 折叠）。
+fn desktop_sidebar_order(
+  sessions : Array[Session],
+  query : String,
+  collapsed : Map[Int, Bool],
+) -> Array[(Int, Int)] {
+  let q = desktop_ascii_lower(query)
+  let expand_all = q != ""
+  let order : Array[(Int, Int)] = []
+  for i, s in sessions {
+    if s.parent == 0 {
+      order.push((i, 0))
+      // 父会话折叠时整棵子树都不收集（否则 caret 变了但子会话还在）。
+      if expand_all || !desktop_sidebar_collapsed(collapsed, s.id) {
+        desktop_collect_children(sessions, s.id, 1, collapsed, expand_all, order)
+      }
+    }
+  }
+  // 孤立子会话（父已不存在）仍按根级别显示，避免会话“消失”。
+  for i, s in sessions {
+    if s.parent != 0 && desktop_session_index_in(sessions, s.parent) < 0 {
+      order.push((i, 0))
+    }
+  }
+  let visible : Array[(Int, Int)] = []
+  for item in order {
+    let (i, _d) = item
+    if desktop_sidebar_match(sessions[i], q) {
+      visible.push(item)
+    }
+  }
+  visible
+}
+
+///|
 /// 按 id 查找会话下标（找不到返回 -1）。
-fn desktop_session_index(st : AppState, id : Int) -> Int {
+fn desktop_session_index_in(sessions : Array[Session], id : Int) -> Int {
   let mut idx = -1
-  for i, s in st.sessions {
+  for i, s in sessions {
     if s.id == id {
       idx = i
     }
   }
   idx
+}
+
+fn desktop_session_index(st : AppState, id : Int) -> Int {
+  desktop_session_index_in(st.sessions, id)
 }
 
 ///|
@@ -1268,6 +1697,7 @@ fn desktop_apply_session_workdir(ctx : DesktopCtx, idx : Int) -> Unit {
     return
   }
   ctx.workspace_path.val = wd
+  ctx.workspace_browse_path.val = wd
   ctx.ui.val = { ..ctx.ui.val, workdir: wd }
   desktop_save_ui(ctx.exe_dir, ctx.ui.val)
   @mooncoder.set_tool_cwd(wd)
@@ -1299,8 +1729,9 @@ fn desktop_ensure_child_session(ctx : DesktopCtx, parent_id : Int, label : Strin
 ///|
 /// 把会话转换为请求历史（多轮上下文）。
 /// - 若会话已压缩：摘要作为最早的一条 assistant 上下文保留；
-/// - 之后只带最近的消息（默认 20 条 / 10000 字），单条超长截断。
-fn desktop_history_msgs(s : Session) -> Array[@mooncoder.Msg] {
+/// - 之后只带最近的消息（条数与字符上限由设置 → 上下文决定；0 表示不限制），
+///   单条超长截断。
+fn desktop_history_msgs(s : Session, max_msgs : Int, max_chars : Int) -> Array[@mooncoder.Msg] {
   let entries : Array[(String, String)] = []
   for i, m in s.msgs {
     if i < s.compressed_upto {
@@ -1308,7 +1739,13 @@ fn desktop_history_msgs(s : Session) -> Array[@mooncoder.Msg] {
     }
     entries.push((m.role, m.text))
   }
-  let recent = @mooncoder.build_history_msgs(entries, max_chars=10000)
+  let lim_msgs = if max_msgs <= 0 { 1000000 } else { max_msgs }
+  let lim_chars = if max_chars <= 0 { 100000000 } else { max_chars }
+  let recent = @mooncoder.build_history_msgs(
+    entries,
+    max_msgs=lim_msgs,
+    max_chars=lim_chars,
+  )
   let out : Array[@mooncoder.Msg] = []
   if s.summary != "" {
     out.push(@mooncoder.Msg::Assistant("【较早会话摘要】\n" + s.summary))
@@ -1397,7 +1834,7 @@ struct UiLayout {
   input_rect : @primitives.Rect
   input_track_rect : @primitives.Rect // 输入框滚动条轨道
   input_thumb_rect : @primitives.Rect // 输入框滚动条 thumb
-  input_line_rects : Array[(Int, @primitives.Rect)] // 每行文本命中区（起始偏移, rect）
+  input_line_rects : Array[(Int, String, @primitives.Rect)] // 每行文本命中区（起始偏移, 行文本, rect）
   msg_line_rects : Array[(Int, Int, Int, @primitives.Rect)] // 消息内容行（msg, start, end, rect）
   send_rect : @primitives.Rect
   msgs_rect : @primitives.Rect
@@ -1411,7 +1848,6 @@ struct UiLayout {
   sidebar_rect : @primitives.Rect
   sidebar_items : Array[(Int, @primitives.Rect)]
   sidebar_del_rects : Array[(Int, @primitives.Rect)] // 侧栏会话 ✕ 删除命中区
-  workspace_rect : @primitives.Rect
   reasoning_headers : Array[(Int, @primitives.Rect)] // 思考过程折叠头（msg 索引）
   tool_headers : Array[(Int, @primitives.Rect)] // 工具调用折叠头（msg 索引）
   att_rect : @primitives.Rect // 附件按钮（输入区左侧）
@@ -1436,11 +1872,22 @@ struct UiLayout {
   sidebar_refresh_rect : @primitives.Rect // 侧栏刷新会话
   sidebar_search_rect : @primitives.Rect // 侧栏搜索框
   sidebar_menu_rects : Array[(Int, @primitives.Rect)] // 侧栏菜单（0 插件 / 1 自动化任务 / 2 更多）
+  sidebar_more_rects : Array[(Int, @primitives.Rect)] // 「更多」弹出项（0 浏览更多插件 / 1 创建你的插件）
+  sidebar_list_rect : @primitives.Rect // 侧栏会话列表视口
+  sidebar_track_rect : @primitives.Rect // 侧栏会话列表滚动条轨道
+  sidebar_thumb_rect : @primitives.Rect // 侧栏会话列表滚动条 thumb
+  sidebar_scrollable : Int // 侧栏可滚动条目数
+  sidebar_toggle_rects : Array[(Int, @primitives.Rect)] // 子会话折叠/展开（父会话 id）
   workspace_refresh_rect : @primitives.Rect // 工作区刷新按钮
   workspace_pick_rect : @primitives.Rect // 工作区：选择目录按钮
-  workspace_file_rects : Array[(String, @primitives.Rect)] // 工作区文件点击插入路径
+  workspace_back_rect : @primitives.Rect // 工作区：返回上级目录
+  workspace_root_rect : @primitives.Rect // 工作区：返回代理工作区根目录
+  workspace_file_rects : Array[(String, @primitives.Rect)] // 工作区文件/文件夹点击
+  queue_rect : @primitives.Rect // 待发送消息队列区域（输入框上方）
+  queue_remove_rects : Array[(Int, @primitives.Rect)] // 队列卡片 ✕（队列内下标）
+  queue_edit_rects : Array[(Int, @primitives.Rect)] // 队列卡片 ✎ 编辑
+  queue_send_rects : Array[(Int, @primitives.Rect)] // 队列卡片 ➤ 立即发送
   model_manage_rect : @primitives.Rect // 模型下拉里的“管理模型…”
-  settings_panel_rect : @primitives.Rect
   settings_nav_rects : Array[(Int, @primitives.Rect)] // 分区导航
   settings_card_edit_rects : Array[(Int, @primitives.Rect)] // 模型卡片「编辑」
   settings_toggle_rects : Array[(String, @primitives.Rect)] // 权限开关
@@ -1449,6 +1896,15 @@ struct UiLayout {
   settings_plugin_open_rect : @primitives.Rect // 插件：打开插件目录
   settings_plugin_sample_rect : @primitives.Rect // 插件：创建示例插件
   settings_mode_toggle_rects : Array[(String, @primitives.Rect)] // 协作模式开关
+  settings_exec_minus_rect : @primitives.Rect // 并行执行者数 −
+  settings_exec_plus_rect : @primitives.Rect // 并行执行者数 ＋
+  settings_rounds_minus_rect : @primitives.Rect // 修复轮数 −
+  settings_rounds_plus_rect : @primitives.Rect // 修复轮数 ＋
+  settings_planner_minus_rect : @primitives.Rect // 规划工具轮次 −
+  settings_planner_plus_rect : @primitives.Rect // 规划工具轮次 ＋
+  settings_tool_minus_rect : @primitives.Rect // 工具轮次上限 −
+  settings_tool_plus_rect : @primitives.Rect // 工具轮次上限 ＋
+  settings_context_step_rects : Array[(String, Int, @primitives.Rect)] // 上下文压缩步进器（键, +1/-1, 命中区）
   settings_openfile_rect : @primitives.Rect // 打开配置文件
   settings_edit_save_rect : @primitives.Rect // 编辑表单保存
   settings_edit_cancel_rect : @primitives.Rect // 编辑表单取消
@@ -1457,6 +1913,7 @@ struct UiLayout {
   delgen_cancel_rect : @primitives.Rect // 删除生成中会话确认：取消
   settings_preset_rects : Array[(Int, @primitives.Rect)] // 添加表单的提供商预设
   settings_list_rect : @primitives.Rect // 模型卡片列表区域（滚轮）
+  settings_body_rect : @primitives.Rect // 设置正文可视区（内部滚动 + 裁剪）
   settings_close_rect : @primitives.Rect
   settings_field_rects : Array[(Int, @primitives.Rect)] // 0 端点 / 1 key / 2 新模型
   settings_theme_rects : Array[(Int, @primitives.Rect)]
@@ -1467,7 +1924,6 @@ struct UiLayout {
   settings_cancel_rect : @primitives.Rect
   tasks_panel_rect : @primitives.Rect // 自动化任务弹窗面板
   tasks_panel_close_rect : @primitives.Rect // 弹窗右上角 ✕
-  tasks_close_rect : @primitives.Rect // （保留兼容）
   tasks_tab_rects : Array[(Int, @primitives.Rect)] // 状态页签
   tasks_search_rect : @primitives.Rect // 任务搜索框
   tasks_new_rect : @primitives.Rect // 顶部「＋ 新建」
@@ -1482,109 +1938,122 @@ struct UiLayout {
   tasks_ws_rect : @primitives.Rect // 关联工作区
   tasks_repeat_rect : @primitives.Rect // 重复
   tasks_tz_rect : @primitives.Rect // 时区行
-  tasks_dd_rect : @primitives.Rect // 任务下拉面板
   tasks_dd_item_rects : Array[(Int, @primitives.Rect)] // 任务下拉选项
-  tasks_date_rect : @primitives.Rect // 日期行
-  tasks_time_rect : @primitives.Rect // 时间行
   tasks_list_rect : @primitives.Rect // 任务列表滚轮区
 }
 
 ///|
 fn desktop_default_layout() -> UiLayout {
   UiLayout::{
-    input_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
-    input_track_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
-    input_thumb_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
+    input_rect: desktop_rect(0.0, 0.0, 1.0, 1.0),
+    input_track_rect: desktop_rect(0.0, 0.0, 1.0, 1.0),
+    input_thumb_rect: desktop_rect(0.0, 0.0, 1.0, 1.0),
     input_line_rects: [],
     msg_line_rects: [],
-    send_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
-    msgs_rect: @primitives.Rect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
-    track_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    thumb_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    send_rect: desktop_rect(0.0, 0.0, 1.0, 1.0),
+    msgs_rect: desktop_rect(0.0, 0.0, 1.0, 1.0),
+    track_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    thumb_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     scrollable: 0,
     dropdown_items: [],
-    panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tb_sessions_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tb_workspace_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    sidebar_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tb_sessions_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tb_workspace_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    sidebar_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     sidebar_items: [],
     sidebar_del_rects: [],
-    workspace_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
     reasoning_headers: [],
     tool_headers: [],
-    att_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    inp_ws_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    inp_model_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    att_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    inp_ws_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    inp_model_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     ws_panel_items: [],
-    ws_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    ws_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     model_panel_items: [],
-    model_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    confirm_allow_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    confirm_always_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    confirm_deny_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    exit_stop_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    exit_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    help_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    help_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    model_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    confirm_allow_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    confirm_always_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    confirm_deny_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    exit_stop_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    exit_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    help_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    help_close_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     quick_prompts: [],
     welcome_actions: [],
-    tb_settings_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    tb_settings_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     menu_rects: [],
-    sidebar_new_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    sidebar_refresh_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    sidebar_search_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    sidebar_new_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    sidebar_refresh_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    sidebar_search_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     sidebar_menu_rects: [],
-    workspace_refresh_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    workspace_pick_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    sidebar_more_rects: [],
+    sidebar_list_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    sidebar_track_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    sidebar_thumb_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    sidebar_scrollable: 0,
+    sidebar_toggle_rects: [],
+    workspace_refresh_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    workspace_pick_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    workspace_back_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    workspace_root_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     workspace_file_rects: [],
-    model_manage_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-settings_nav_rects: [],
+    queue_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    queue_remove_rects: [],
+    queue_edit_rects: [],
+    queue_send_rects: [],
+    model_manage_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_nav_rects: [],
     settings_card_edit_rects: [],
     settings_toggle_rects: [],
     settings_plugin_toggle_rects: [],
-    settings_plugin_reload_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_plugin_open_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_plugin_sample_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    settings_plugin_reload_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_plugin_open_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_plugin_sample_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     settings_mode_toggle_rects: [],
-    settings_openfile_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_edit_save_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_edit_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    settings_exec_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_exec_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_rounds_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_rounds_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_planner_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_planner_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_tool_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_tool_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_context_step_rects: [],
+    settings_openfile_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_edit_save_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_edit_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     att_remove_rects: [],
-    delgen_stop_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    delgen_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    delgen_stop_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    delgen_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     settings_preset_rects: [],
-    settings_list_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    settings_list_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_body_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_close_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     settings_field_rects: [],
     settings_theme_rects: [],
     settings_model_rects: [],
     settings_model_del_rects: [],
-    settings_add_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_save_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_panel_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    settings_add_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_save_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    settings_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_panel_close_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     tasks_tab_rects: [],
-    tasks_search_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_new_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_empty_new_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    tasks_search_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_new_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_empty_new_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     tasks_item_rects: [],
     tasks_del_rects: [],
     tasks_toggle_rects: [],
-    tasks_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_create_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    tasks_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_create_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     tasks_field_rects: [],
-    tasks_loc_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_ws_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_repeat_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_tz_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_dd_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    tasks_loc_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_ws_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_repeat_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    tasks_tz_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     tasks_dd_item_rects: [],
-    tasks_date_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_time_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_list_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+    tasks_list_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
   }
 }
 
@@ -1612,13 +2081,13 @@ struct DesktopCtx {
   sidebar_open : Ref[Bool]
   workspace_open : Ref[Bool]
   workspace_files : Ref[Array[String]]
-  workspace_path : Ref[String]
+  workspace_path : Ref[String] // 代理工作目录（真正影响 tool cwd / list_dir）
+  workspace_browse_path : Ref[String] // 工作区面板浏览路径（只读浏览，不改变 cwd）
   workspace_dirs : Ref[Array[String]] // 输入区工作区下拉的子目录候选
   panel_open : Ref[Int] // 0 关 / 1 工作区子目录下拉 / 2 输入区模型下拉
   settings_open : Ref[Bool]
   settings : Ref[SettingsDraft]
   plugins : Ref[Array[@plugin.Plugin]] // 已发现插件（工作目录 + exe 目录）
-  plugin_notice : Ref[String] // 插件分区操作提示
   help_open : Ref[Bool] // 帮助模态弹窗
   tasks_open : Ref[Bool] // 自动化任务模态弹窗
   tasks : Ref[Array[AutomTask]] // 自动化任务列表（懒加载）
@@ -1632,22 +2101,30 @@ struct DesktopCtx {
   tasks_dd : Ref[Int] // 任务表单下拉：-1 无 / 0 执行位置 / 1 工作区 / 2 重复 / 3 时区
   tasks_search_focus : Ref[Bool] // 任务搜索框聚焦
   tasks_last_check : Ref[Double] // 到期检查节流时间戳
+  more_menu_open : Ref[Bool] // 侧栏「更多」弹出菜单
   last_timer_sec : Ref[Int] // last rendered busy-seconds value
   last_wake_ms : Ref[Double] // repaint wake throttle (ms)
   poll_count : Ref[Int] // poll invocations (loop-liveness diagnostics)
   pending_confirm : Ref[ConfirmReq?] // 进行中的危险操作确认（None = 无）
+  confirm_lock : Ref[Bool] // 串行化确认弹窗：并行执行者不能互相覆盖 pending_confirm
   session_allow : Ref[Map[String, Bool]] // 本会话"总是允许"名单（仅内存）
   exit_confirm_open : Ref[Bool] // busy 中点 ✕ 的退出确认对话框
   resize_pending : Ref[Bool] // Resized 风暴节流：有待应用的新尺寸
   last_resize_ms : Ref[Double] // 最近一次 Resized 时间戳
   err_dumped : Ref[Bool] // present 失败时一次性导出诊断
+  present_busy_seen : Ref[Int] // 距上次打日志累计的 present busy 次数
+  present_busy_last_ms : Ref[Double] // 上次记录 present busy 的时间戳
   ime_logged : Ref[Bool] // IME FFI 异常返回只记一次日志
   blink_phase : Ref[Int] // 输入光标闪烁相位（驱动重绘）
   input_drag : Ref[Bool] // 输入框内拖动选择
   msg_drag : Ref[Bool] // 消息区拖动选择
   sidebar_scroll : Ref[Int] // 侧栏会话列表滚轮偏移（跳过的条目数）
+  sidebar_scroll_drag : Ref[Double?] // 侧栏滚动条 thumb 拖拽内的 grab 偏移
+  sidebar_collapsed : Ref[Map[Int, Bool]] // 子会话折叠状态（父会话 id → 是否收起）
+  session_queue : Ref[Array[(Int, String)]] // 生成中排队消息（会话 id, 文本），仅内存
   last_session_save : Ref[Double] // H3: 流式节流持久化时间戳
   settings_drag : Ref[Bool] // 设置字段拖选进行中
+  settings_scroll : Ref[Double] // 设置正文滚动偏移（像素，0 = 顶部）
   delete_gen_pending : Ref[Int] // 删除生成中会话的确认对话框（会话下标）
   desktop_bg_hint_shown : Ref[Bool] // 「任务已转入后台」提示仅首次
   mut tg : @async.TaskGroup?
@@ -1660,9 +2137,12 @@ struct GpuiLoop {
 }
 
 ///|
-/// Global wake target: FuncRef wakeups must be capture-free, so the wakeup
-/// callback reads the host from this global instead of capturing it.
-let g_wake_host : Ref[@native.Host?] = Ref(None)
+/// 唤醒 UI 消息线程（审计 P1-1）：纯 C FFI，不读全局、不分配、不做任何
+/// MoonBit 引用计数——跨线程唤醒回调的契约要求如此（见 desktop_stub.c）。
+extern "C" fn mc_ui_bind_wake() -> Unit = "mc_ui_bind_wake"
+
+///|
+extern "C" fn mc_ui_wake() -> Unit = "mc_ui_wake"
 
 ///|
 fn[T] desktop_required(result : Result[T, @diagnostics.FrameworkError]) -> T {
@@ -1670,6 +2150,84 @@ fn[T] desktop_required(result : Result[T, @diagnostics.FrameworkError]) -> T {
     Ok(value) => value
     Err(error) => abort("\{error.operation()}: \{error.code().label()}")
   }
+}
+
+///|
+/// 构造矩形，**永不 panic**（审计 P0：窗口缩到很窄时 `Rect::new(..).unwrap()`
+/// 直接 abort，退出码 0xC0000409）。
+///
+/// `Rect::new` 对负数尺寸 / NaN / 溢出都返回 Err，而布局里到处是
+/// `a - b`、`w - 240` 这类会随窗口宽度变负的表达式：一旦用户把窗口拖窄，
+/// unwrap 就变成整进程崩溃。这里把非法尺寸收敛为 0（宽高各自 clamp），
+/// 退化矩形不会命中、也不会被 push_quad / emit_text 发射（它们本身也过滤
+/// 非正尺寸），所以视觉上等于「这块不画」，而不是崩掉。
+fn desktop_rect(x : Double, y : Double, w : Double, h : Double) -> @primitives.Rect {
+  let safe_w = if w.is_nan() || w < 0.0 { 0.0 } else { w }
+  let safe_h = if h.is_nan() || h < 0.0 { 0.0 } else { h }
+  match @primitives.Rect::new(x, y, safe_w, safe_h) {
+    Ok(rect) => rect
+    // 原点非有限 / 右下边界溢出：退化成零矩形（同样不发射、不命中）
+    Err(_) => @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
+  }
+}
+
+///|
+/// 区间收敛，**永不 panic**（审计 P0：`clamp(min>max)` 会触发 PanicError）。
+///
+/// MoonBit 的 `Double::clamp` 在 `min > max` 时直接 panic。布局里到处是
+/// `clamp(min=content_left, max=content_right)` 这类「上下界都来自视口尺寸」
+/// 的写法：窗口被拖窄后上界会小于下界，于是整进程崩溃（实测 280×780 必崩）。
+/// 这里把空区间退化为下界，语义是「挤不下就贴最小可用位置」。
+fn desktop_clamp(v : Double, lo : Double, hi : Double) -> Double {
+  if hi < lo {
+    lo
+  } else if v.is_nan() {
+    lo
+  } else {
+    v.clamp(min=lo, max=hi)
+  }
+}
+
+///|
+/// 整数版区间收敛（同理：空区间退化为下界，永不 panic）。
+fn desktop_clampi(v : Int, lo : Int, hi : Int) -> Int {
+  if hi < lo {
+    lo
+  } else if v < lo {
+    lo
+  } else if v > hi {
+    hi
+  } else {
+    v
+  }
+}
+
+///|
+/// 视口尺寸的兜底值：只在宿主报上来的尺寸非法（0 / 负数 / NaN）时使用。
+const MIN_VIEW_W : Double = 480.0
+const MIN_VIEW_H : Double = 380.0
+
+///|
+/// 逻辑视口尺寸 = 宿主报上来的客户区尺寸，非法值才兜底。
+///
+/// 审计 P2-4 第一版曾经把视口**放大**到 480×380（"最小视口"），想让小窗口
+/// 里的布局仍有可用宽度。那是个陷阱：视口一旦大于真实客户区，`present`
+/// 画到的是一块比窗口更大的面，窗口缩到 464 宽之后整屏就停在旧帧上不再
+/// 更新（实测：resize 后截图永远是最初 1180 宽的画面被裁一角）。
+/// 所以这里**不再放大**——小尺寸靠布局自身的下界兜底（P0 的 `desktop_rect`
+/// / `desktop_clamp`，以及 `input_top` 的下界），视口永远等于真实客户区。
+fn desktop_view_size(width : Double, height : Double) -> (Double, Double) {
+  let w = if !(width > 0.0) || width.is_nan() {
+    MIN_VIEW_W
+  } else {
+    width
+  }
+  let h = if !(height > 0.0) || height.is_nan() {
+    MIN_VIEW_H
+  } else {
+    height
+  }
+  (w, h)
 }
 
 ///|
@@ -1682,22 +2240,14 @@ const SEND_W : Double = 96.0
 const TOOLBAR_H : Double = 46.0
 const SIDEBAR_W : Double = 232.0
 const WORKSPACE_W : Double = 240.0
+/// 设置正文每格滚轮的滚动像素（略大于一个字段行距，滚动手感贴近系统列表）
+const SETTINGS_SCROLL_STEP : Double = 48.0
 const STATUS_H : Double = 26.0
 const WELCOME_H : Double = 86.0
-const SETTINGS_ROW_H : Double = 32.0
-///|
-/// 会话持久化路径：main 里按 exe_dir 初始化（中文目录也能读写），
-/// 兼容旧版 dist 固定路径（exe 旁不存在而 dist 存在时沿用 dist）。
-let g_sessions_path : Ref[String] = Ref("D:\\mooncoder\\dist\\mooncoder-sessions.json")
-
-///|
-/// 会话写入路径：始终写 exe 旁（中文目录同样可写；读取兼容旧 dist 路径）。
-let g_sessions_write_path : Ref[String] = Ref("D:\\mooncoder\\dist\\mooncoder-sessions.json")
 // 统一间距栅格（视觉对齐迭代）：4 / 8 / 12 / 16 / 24
 const SP_1 : Double = 4.0
 const SP_2 : Double = 8.0
 const SP_3 : Double = 12.0
-const SP_4 : Double = 16.0
 const SP_5 : Double = 24.0
 // 消息排版
 const MSG_PAD : Double = 10.0 // 消息底色块内边距
@@ -1849,23 +2399,6 @@ fn desktop_line_prefix_width(
 }
 
 ///|
-/// Locate (line index, column) for a caret offset inside multiline text.
-fn desktop_caret_loc(text : String, caret : Int) -> (Int, Int) {
-  let lines = desktop_split_lines(text)
-  let pos = desktop_clamp_index(text, caret)
-  let mut start = 0
-  for i, line in lines {
-    let len = line.length()
-    if pos <= start + len {
-      return (i, pos - start)
-    }
-    start = start + len + 1
-  }
-  let last = lines.length() - 1
-  (last, lines[last].length())
-}
-
-///|
 /// Wrap like desktop_wrap but keep each line's `[start, end)` offset in the
 /// original text so mouse selection can map back to the source string.
 fn desktop_wrap_spans(text : String, max_units : Int) -> Array[(String, Int, Int)] {
@@ -1898,6 +2431,74 @@ fn desktop_wrap_spans(text : String, max_units : Int) -> Array[(String, Int, Int
   }
   lines.push((current.to_string(), start, pos))
   lines
+}
+
+///|
+/// Advance (pixels) of one character at `size`; a slightly conservative
+/// estimate so wrapped rows never overflow the text area.
+fn desktop_char_adv(ch : Char, size : Double) -> Double {
+  if ch.to_int() >= 0x2000 {
+    size
+  } else {
+    size * 0.62
+  }
+}
+
+///|
+/// Wrap the input text by rendered pixel width (not by logical lines), keeping
+/// each row's `[start, end)` offset in the source so caret/selection can map
+/// back to the original string. CJK glyphs take a full em, ASCII ~0.62em.
+fn desktop_input_wrap(text : String, max_width : Double) -> Array[(String, Int, Int)] {
+  let rows : Array[(String, Int, Int)] = []
+  let width = if max_width > 8.0 { max_width } else { 8.0 }
+  let mut current = StringBuilder()
+  let mut cur_w = 0.0
+  let mut start = 0
+  let mut pos = 0
+  for ch in text {
+    let cu = desktop_char_units(ch)
+    if ch == '\n' {
+      rows.push((current.to_string(), start, pos))
+      current = StringBuilder()
+      cur_w = 0.0
+      pos = pos + cu
+      start = pos
+    } else if ch == '\r' || ch.to_int() == 0 {
+      pos = pos + cu
+    } else {
+      let adv = desktop_char_adv(ch, FONT_SIZE)
+      if cur_w + adv > width && cur_w > 0.0 {
+        rows.push((current.to_string(), start, pos))
+        current = StringBuilder()
+        cur_w = 0.0
+        start = pos
+      }
+      current.write_char(ch)
+      cur_w = cur_w + adv
+      pos = pos + cu
+    }
+  }
+  rows.push((current.to_string(), start, pos))
+  rows
+}
+
+///|
+/// Locate (row index, column) for a caret offset inside wrapped input rows.
+fn desktop_input_caret_loc(
+  rows : Array[(String, Int, Int)],
+  caret : Int,
+) -> (Int, Int) {
+  let n = rows.length()
+  let mut i = 0
+  while i < n {
+    let (line, start, end) = rows[i]
+    if caret <= end || i == n - 1 {
+      let col = (caret - start).clamp(min=0, max=line.length())
+      return (i, col)
+    }
+    i = i + 1
+  }
+  (0, 0)
 }
 
 ///|
@@ -1987,37 +2588,27 @@ fn desktop_input_move(ctx : DesktopCtx, delta : Int, selecting : Bool) -> Unit {
 }
 
 ///|
-/// Home / End in the input box (current line).
+/// Home / End in the input box (current visual row).
 fn desktop_input_home_end(ctx : DesktopCtx, end : Bool, selecting : Bool) -> Unit {
   let state = ctx.state.val
-  let (li, _col) = desktop_caret_loc(state.input, state.input_caret)
-  let lines = desktop_split_lines(state.input)
-  let mut start = 0
-  let mut i = 0
-  while i < li {
-    start = start + lines[i].length() + 1
-    i = i + 1
-  }
-  let caret = if end { start + lines[li].length() } else { start }
+  let rows = desktop_input_rows(ctx)
+  let (li, _col) = desktop_input_caret_loc(rows, state.input_caret)
+  let (line, start, _e) = rows[li]
+  let caret = if end { start + line.length() } else { start }
   let anchor = if selecting { state.input_anchor } else { caret }
   ctx.state.val = { ..state, input_caret: caret, input_anchor: anchor }
   ctx.dirty.val = true
 }
 
 ///|
-/// Vertical caret movement in the input box (previous / next line).
+/// Vertical caret movement in the input box (previous / next visual row).
 fn desktop_input_move_vertical(ctx : DesktopCtx, delta : Int, selecting : Bool) -> Unit {
   let state = ctx.state.val
-  let lines = desktop_split_lines(state.input)
-  let (li, col) = desktop_caret_loc(state.input, state.input_caret)
-  let target = (li + delta).clamp(min=0, max=lines.length() - 1)
-  let mut start = 0
-  let mut i = 0
-  while i < target {
-    start = start + lines[i].length() + 1
-    i = i + 1
-  }
-  let caret = start + col.clamp(min=0, max=lines[target].length())
+  let rows = desktop_input_rows(ctx)
+  let (li, col) = desktop_input_caret_loc(rows, state.input_caret)
+  let target = (li + delta).clamp(min=0, max=rows.length() - 1)
+  let (line, start, _e) = rows[target]
+  let caret = start + col.clamp(min=0, max=line.length())
   let anchor = if selecting { state.input_anchor } else { caret }
   ctx.state.val = { ..state, input_caret: caret, input_anchor: anchor }
   ctx.dirty.val = true
@@ -2045,12 +2636,6 @@ fn desktop_msg_sel_range(state : AppState) -> (Int, Int, Int, Int) {
   } else {
     (bm, state.sel_off_b, am, state.sel_off_a)
   }
-}
-
-///|
-fn desktop_msg_has_selection(state : AppState) -> Bool {
-  let (m1, o1, m2, o2) = desktop_msg_sel_range(state)
-  m1 >= 0 && (m1 != m2 || o1 != o2)
 }
 
 ///|
@@ -2201,12 +2786,56 @@ fn desktop_split_lines(text : String) -> Array[String] {
 }
 
 ///|
-/// 当前输入框高度（内部两行：按钮行 26px + 文本行随行数扩展）。
-fn desktop_input_height(state : AppState) -> Double {
-  let rows = desktop_split_lines(state.input).length()
+/// 输入框文本区宽度（容器减去左右内边距）。
+fn desktop_input_text_width(input_w : Double) -> Double {
+  (input_w - 24.0).clamp(min=1.0, max=100000.0)
+}
+
+///|
+/// 输入框容器宽度（受侧栏 / 工作区 / 发送按钮影响），与绘制布局保持一致。
+fn desktop_input_box_width(
+  state : AppState,
+  sidebar_w : Double,
+  workspace_w : Double,
+) -> Double {
+  // 与绘制布局共用同一个纯函数（layout.mbt），两处算法分叉过一次：
+  // 这里曾独立写 `send_x - 8 - content_left`，窄窗口下与 layout 算出的宽度不一致。
+  desktop_layout_input_width(state.width, sidebar_w, workspace_w)
+}
+
+///|
+/// 按当前可视宽度换行后的输入行（含源文本偏移）。
+fn desktop_input_rows(ctx : DesktopCtx) -> Array[(String, Int, Int)] {
+  let state = ctx.state.val
+  let side = if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }
+  let wsp = if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }
+  let input_w = desktop_input_box_width(state, side, wsp)
+  desktop_input_wrap(state.input, desktop_input_text_width(input_w))
+}
+
+///|
+/// 输入文本按可视宽度换行后的行数。
+fn desktop_input_row_count(ctx : DesktopCtx) -> Int {
+  desktop_input_rows(ctx).length()
+}
+
+///|
+/// 当前输入框高度（内部两行：按钮行 26px + 文本行随换行后的行数扩展）。
+fn desktop_input_height(state : AppState, input_w : Double) -> Double {
+  let rows = desktop_input_wrap(state.input, desktop_input_text_width(input_w)).length()
   let visible = if rows < 1 { 1 } else if rows > 6 { 6 } else { rows }
   let chip_row = if state.attachments.length() > 0 { 30.0 } else { 0.0 }
   32.0 + visible.to_double() * LINE_HEIGHT + 6.0 + chip_row
+}
+
+///|
+fn desktop_input_height_of(ctx : DesktopCtx) -> Double {
+  let side = if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }
+  let wsp = if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }
+  let input_w = desktop_input_box_width(ctx.state.val, side, wsp)
+  let queue_h = desktop_queue_height(desktop_queue_active(ctx).length())
+  let queue_gap = if queue_h > 0.0 { 8.0 } else { 0.0 }
+  desktop_input_height(ctx.state.val, input_w) + queue_h + queue_gap
 }
 
 ///|
@@ -2289,8 +2918,10 @@ fn desktop_cursor_for(ctx : DesktopCtx, p : @primitives.Point) -> Int {
   }
   // Settings dialog swallows everything behind it.
   if ctx.settings_open.val {
+    // 只认正文可视区内的字段：滚出可视区的输入框不该再把光标变成 I 形
+    let body = l.settings_body_rect
     for _, (_, r) in l.settings_field_rects {
-      if pt_in(r, p) {
+      if pt_in(r, p) && pt_in(body, p) {
         return 2
       }
     }
@@ -2361,6 +2992,21 @@ fn desktop_cursor_for(ctx : DesktopCtx, p : @primitives.Point) -> Int {
     }
   }
   for _, (_, r) in l.menu_rects {
+    if pt_in(r, p) {
+      return 1
+    }
+  }
+  for _, (_, r) in l.queue_edit_rects {
+    if pt_in(r, p) {
+      return 1
+    }
+  }
+  for _, (_, r) in l.queue_send_rects {
+    if pt_in(r, p) {
+      return 1
+    }
+  }
+  for _, (_, r) in l.queue_remove_rects {
     if pt_in(r, p) {
       return 1
     }
@@ -2468,3824 +3114,217 @@ fn desktop_sanitize_line(s : String) -> String {
 
 ///|
 /// Build the whole frame: header bar, transcript, scrollbar, input + send.
+///|
 fn desktop_scene(ctx : DesktopCtx) -> @scene.SceneSnapshot {
   let state = ctx.state.val
-  let theme = state.theme
-  let viewport = @primitives.Rect::new(0.0, 0.0, state.width, state.height).unwrap()
-  let items : Array[@scene.SceneItem] = []
-  let mut next_id : UInt64 = 2UL
-  let push_quad = (
-    bounds : @primitives.Rect,
-    color : @primitives.Color,
-  ) => {
-    // Bug B 防护：非法/越界 quad 不发射（NaN、非正尺寸、完全出视界都会
-    // 造成 D3D11 合成异常——黑色矩形渲染损坏的根因）
-    let w = bounds.size().width()
-    let hgt = bounds.size().height()
-    if w.is_nan() || hgt.is_nan() || w <= 0.0 || hgt <= 0.0 {
-      return
-    }
-    if bounds.right() < 0.0 || bounds.bottom() < 0.0 {
-      return
-    }
-    if bounds.left() > state.width || bounds.top() > state.height {
-      return
-    }
-    let id = next_id
-    next_id += 1UL
-    match
-      @scene.SceneItem::quad(
-        id,
-        bounds,
-        color,
-        @scene.AffineTransform::identity(),
-        1.0,
-        None,
-      ) {
-      Ok(item) => items.push(item)
-      Err(_) => ()
-    }
-  }
-  // sanitize helper must live at top level; inline the call here
-  let emit_text = (
-    bounds : @primitives.Rect,
-    label : String,
-    size : Double,
-    color : @primitives.Color,
-  ) => {
-    // Bug B 防护：非法 rect 同样不发射
-    let w = bounds.size().width()
-    let hgt = bounds.size().height()
-    if w.is_nan() || hgt.is_nan() || w <= 0.0 || hgt <= 0.0 {
-      return
-    }
-    if bounds.right() < 0.0 || bounds.bottom() < 0.0 {
-      return
-    }
-    if bounds.left() > state.width || bounds.top() > state.height {
-      return
-    }
-    let id = next_id
-    next_id += 1UL
-    let safe = desktop_sanitize_line(label)
-  // gpui legacy ABI limits: font ≤ 32px, ≤ 4096 UTF-8 bytes per text run
-  let clamped_size = if size > 32.0 { 32.0 } else { size }
-  let bounded = if safe.length() > 1000 {
-    @mooncoder.js_substr(safe, 0, 1000) + "…"
+  // P1-3 第一步：算布局 / 发射 items 分开。几何单测见 layout_wbtest.mbt。
+  let layout = desktop_scene_layout(ctx)
+  let items = desktop_scene_emit(ctx, layout)
+  let viewport = desktop_rect(0.0, 0.0, state.width, state.height)
+  // 设置正文的裁剪链（id 0）：滚动时正文内容必须被关在可视区里，否则会盖到
+  // 头部/底栏上。只有设置弹窗打开时才会有 item 引用它。
+  let chains : Array[@scene.ClipChain] = if ctx.settings_open.val {
+    [@scene.ClipChain::new(0, [ctx.layout.val.settings_body_rect])]
   } else {
-    safe
+    []
   }
-    match
-      @scene.SceneItem::text(
-        id,
-        bounds,
-        bounded,
-        clamped_size,
-        color,
-        @scene.AffineTransform::identity(),
-        1.0,
-        None,
-      ) {
-      Ok(item) => items.push(item)
-      Err(_) => ()
-    }
-  }
-  // 通用工具栏按钮组件：hover/active 底色 + 图标实测宽度居中 + 文字实测宽度
-  // 居中（active 时图标 accent、文字 header，底部 accent 下划线）。
-  let render_toolbar_button = (
-    rect : @primitives.Rect,
-    icon_text : String,
-    icon_size : Double,
-    label_text : String,
-    label_size : Double,
-    hovered : Bool,
-    active : Bool,
-  ) => {
-    if active {
-      push_quad(rect, theme.msg_user_bg)
-      let lw = desktop_text_width(label_text, label_size)
-      push_quad(
-        @primitives.Rect::new(
-          rect.left() + (rect.size().width() - lw) * 0.5,
-          rect.top() + rect.size().height() - 2.0,
-          lw.clamp(min=24.0, max=rect.size().width() - 8.0),
-          2.0,
-        ).unwrap(),
-        theme.accent,
-      )
-    } else if hovered {
-      push_quad(rect, theme.msg_user_bg)
-    }
-    let iw = desktop_text_width(icon_text, icon_size)
-    emit_text(
-      @primitives.Rect::new(
-        rect.left() + (rect.size().width() - iw) * 0.5,
-        rect.top() + 4.0,
-        iw + 8.0,
-        18.0,
-      ).unwrap(),
-      icon_text,
-      icon_size,
-      if active { theme.accent } else if hovered { theme.header } else { theme.fg },
-    )
-    let lw = desktop_text_width(label_text, label_size)
-    emit_text(
-      @primitives.Rect::new(
-        rect.left() + (rect.size().width() - lw) * 0.5,
-        rect.top() + 22.0,
-        lw + 8.0,
-        14.0,
-      ).unwrap(),
-      label_text,
-      label_size,
-      if active { theme.header } else { theme.dim },
-    )
-  }
-  // 设置字段的选择高亮 / 光标（文本从 rect.left()+10 开始，垂直居中）
-  let field_sel = (
-    r : @primitives.Rect,
-    text : String,
-    caret : Int,
-    anchor : Int,
-    size : Double,
-  ) => {
-    let a = desktop_clamp_index(text, anchor)
-    let b = desktop_clamp_index(text, caret)
-    let lo = if a < b { a } else { b }
-    let hi = if a < b { b } else { a }
-    if hi > lo {
-      let x1 = r.left() + 10.0 + desktop_measured_prefix_width(text, lo, size)
-      let x2 = r.left() + 10.0 + desktop_measured_prefix_width(text, hi, size)
-      if x2 > x1 {
-        push_quad(
-          @primitives.Rect::new(x1, r.top() + 7.0, x2 - x1, (r.size().height() - 14.0).clamp(min=2.0, max=40.0)).unwrap(),
-          theme.selection,
-        )
+  match @scene.SceneSnapshot::new(viewport, state.scale, [], chains, items) {
+    Ok(s) => s
+    // 极端尺寸下某一项可能校验失败（NaN / 非有限变换）。整帧校验不通过时
+    // 宁可退化成空场景（这一帧空白，下一帧重试），也不 abort 整进程。
+    Err(_) =>
+      match @scene.SceneSnapshot::new(viewport, state.scale, [], [], []) {
+        Ok(empty) => empty
+        Err(_) => abort("scene snapshot 无法构造（viewport/scale 非法）")
       }
-    }
   }
-  let field_caret = (
-    r : @primitives.Rect,
-    text : String,
-    caret : Int,
-    size : Double,
-  ) => {
-    let blink_on = ((@mooncoder.js_now_ms() / 500.0) % 2.0) < 1.0
-    if blink_on {
-      let pos = desktop_clamp_index(text, caret)
-      let x = r.left() + 10.0 + desktop_measured_prefix_width(text, pos, size)
-      push_quad(
-        @primitives.Rect::new(x, r.top() + 7.0, 2.0, (r.size().height() - 14.0).clamp(min=2.0, max=40.0)).unwrap(),
-        theme.accent,
-      )
-    }
-  }
-  // 通用设置输入框组件：焦点边框 → 底色 → 选区高亮（theme.selection）→
-  // 文本/占位符 → 闪烁光标。所有设置分区输入框统一走此组件，保证
-  // 选区/光标/占位符效果完全一致。display 为脱敏后的显示文本（可为空 →
-  // placeholder），value 为真实值（选区与光标按它定位）。
-  let render_input_field = (
-    rect : @primitives.Rect,
-    display : String,
-    value : String,
-    caret : Int,
-    anchor : Int,
-    focused : Bool,
-    placeholder : String,
-    size : Double,
-  ) => {
-    push_quad(
-      @primitives.Rect::new(
-        rect.left() - 1.0,
-        rect.top() - 1.0,
-        rect.size().width() + 2.0,
-        rect.size().height() + 2.0,
-      ).unwrap(),
-      if focused { theme.accent } else { theme.border },
-    )
-    push_quad(rect, theme.input_box)
-    if focused {
-      field_sel(rect, value, caret, anchor, size)
-    }
-    emit_text(
-      @primitives.Rect::new(
-        rect.left() + 10.0,
-        rect.top() + (rect.size().height() - 20.0) * 0.5 + 1.0,
-        rect.size().width() - 20.0,
-        20.0,
-      ).unwrap(),
-      if display == "" { placeholder } else { display },
-      size,
-      if display == "" { theme.dim } else { theme.fg },
-    )
-    if focused {
-      field_caret(rect, value, caret, size)
-    }
-  }
-  // ---- Base background ----
-  push_quad(viewport, theme.bg)  // ---- Top menu bar ----
+}
+
+///|
+/// 算布局：只读窗口尺寸 / 面板开合 / 消息行数，产出 `SceneLayout`。
+/// 几何本身是 layout.mbt 里的纯函数，这里只喂输入（总行数走换行缓存）。
+fn desktop_scene_layout(ctx : DesktopCtx) -> SceneLayout {
+  let state = ctx.state.val
+  let sidebar_open = ctx.sidebar_open.val
+  let workspace_open = ctx.workspace_open.val
+  let sidebar_w = if sidebar_open { SIDEBAR_W } else { 0.0 }
+  let workspace_w = if workspace_open { WORKSPACE_W } else { 0.0 }
+  let input_w = desktop_layout_input_width(state.width, sidebar_w, workspace_w)
+  let input_height = desktop_input_height(state, input_w)
+  let queue_h = desktop_queue_height(desktop_queue_active(ctx).length())
+  let base = desktop_layout_metrics(
+    state.width,
+    state.height,
+    sidebar_open,
+    workspace_open,
+    state.notice != "",
+    input_height,
+    queue_h=queue_h,
+  )
+  let total_lines = desktop_total_lines(ctx, state, base.max_units)
+  desktop_layout_with_lines(base, total_lines, state.scroll)
+}
+
+///|
+/// 发射 items：把当前状态画出来。窗口相关尺寸一律来自 `layout`，本函数不再算。
+/// 字段先绑定成同名局部量，是为了让下面四千行渲染代码保持原样。
+fn desktop_scene_emit(
+  ctx : DesktopCtx,
+  layout : SceneLayout,
+) -> Array[@scene.SceneItem] {
+  let state = ctx.state.val
   let (hp0, _) = ctx.hover_pos.val
-  push_quad(
-    @primitives.Rect::new(0.0, 0.0, state.width, HEADER_H).unwrap(),
-    theme.panel,
-  )
-  // brand mark + wordmark
-  let brand_rect = @primitives.Rect::new(MARGIN, 9.0, 22.0, 22.0).unwrap()
-  push_quad(brand_rect, theme.accent)
-  emit_text(
-    @primitives.Rect::new(MARGIN + 5.0, 11.0, 18.0, 18.0).unwrap(),
-    "M",
-    14.0,
-    desktop_c(255, 255, 255),
-  )
-  emit_text(
-    @primitives.Rect::new(MARGIN + 28.0, 9.0, 140.0, 22.0).unwrap(),
-    "mooncoder",
-    16.0,
-    theme.fg,
-  )
-  // 菜单栏：仅保留 设置 / 帮助，**右起排布**（右边界 = state.width - MARGIN，
-  // 与下方 MoonBit · Agent 标识同一右边界/右边距；「设置」靠右缘、「帮助」在其左）
-  let menu_labels : Array[String] = ["帮助", "设置"]
-  let menu_rects : Array[(Int, @primitives.Rect)] = []
-  let mut menu_right = state.width - MARGIN
-  for i, label in menu_labels {
-    let mw = desktop_text_width(label, 12.0) + 22.0
-    menu_right = menu_right - mw
-    let mr = @primitives.Rect::new(menu_right, 6.0, mw, 28.0).unwrap()
-    let mh = pt_in(mr, hp0)
-    if mh {
-      push_quad(mr, theme.msg_user_bg)
-    }
-    emit_text(
-      @primitives.Rect::new(menu_right + 11.0, 11.0, mw - 16.0, 18.0).unwrap(),
-      label,
-      12.0,
-      if mh { theme.header } else { theme.fg },
-    )
-    menu_rects.push((i, mr))
-  }
-  // 顶栏右侧仅保留静态产品标识（模型 chip 已移除，模型管理走设置对话框
-  // / 输入区「模型▾」/ /model 命令）。生成计时只在底部状态栏显示，避免重复。
-  push_quad(
-    @primitives.Rect::new(0.0, HEADER_H, state.width, 1.0).unwrap(),
-    theme.border,
-  )
-  // ---- Toolbar (icon + label buttons) ----
-  let sidebar_w = if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }
-  let workspace_w = if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }
-  let toolbar_top = HEADER_H
-  let notice_h = if state.notice != "" { 22.0 } else { 0.0 }
-  if state.notice != "" {
-    // x 随侧栏/工作区开合偏移（content_left），避免被左侧面板遮挡
-    let notice_x = MARGIN + sidebar_w
-    let notice_w = (state.width - notice_x - MARGIN - workspace_w).clamp(min=40.0, max=100000.0)
-    emit_text(
-      @primitives.Rect::new(notice_x, toolbar_top + TOOLBAR_H + 50.0, notice_w, 18.0).unwrap(),
-      state.notice,
-      SMALL_SIZE,
-      theme.sys,
-    )
-  }
-  push_quad(
-    @primitives.Rect::new(0.0, toolbar_top, state.width, TOOLBAR_H).unwrap(),
-    theme.panel,
-  )
-  push_quad(
-    @primitives.Rect::new(0.0, toolbar_top + TOOLBAR_H, state.width, 1.0).unwrap(),
-    theme.border,
-  )
-  let btn_y = toolbar_top + 4.0
-  let btn_h = TOOLBAR_H - 8.0
-  // 「新建会话」按钮已移入侧栏顶部（此处仅保留 会话/工作区/设置 三个按钮）
-  let tb_sessions_rect = @primitives.Rect::new(MARGIN, btn_y, 78.0, btn_h).unwrap()
-  let tb_workspace_rect = @primitives.Rect::new(MARGIN + 82.0, btn_y, 78.0, btn_h).unwrap()
-  let tb_settings_rect = @primitives.Rect::new(MARGIN + 164.0, btn_y, 78.0, btn_h).unwrap()
-  let sess_active = ctx.sidebar_open.val
-  let ws_active = ctx.workspace_open.val
-  render_toolbar_button(
-    tb_sessions_rect,
-    "☰",
-    15.0,
-    "会话",
-    10.0,
-    pt_in(tb_sessions_rect, hp0),
-    sess_active,
-  )
-  render_toolbar_button(
-    tb_workspace_rect,
-    "▤",
-    15.0,
-    "工作区",
-    10.0,
-    pt_in(tb_workspace_rect, hp0),
-    ws_active,
-  )
-  render_toolbar_button(
-    tb_settings_rect,
-    "⚙",
-    16.0,
-    "设置",
-    10.0,
-    pt_in(tb_settings_rect, hp0),
-    false,
-  )
-  // right side: product tag + scroll hint
-  let tag_label = "MoonBit · Agent"
-  emit_text(
-    @primitives.Rect::new(
-      (state.width - MARGIN - desktop_text_width(tag_label, 11.0) - 4.0).clamp(min=MARGIN, max=100000.0),
-      btn_y + 14.0,
-      desktop_text_width(tag_label, 11.0) + 8.0,
-      16.0,
-    ).unwrap(),
-    tag_label,
-    11.0,
-    theme.dim,
-  )
-  if state.scroll > 0 {
-    let hint = "↑ 回看 \{state.scroll} 行"
-    emit_text(
-      @primitives.Rect::new(
-        (state.width - MARGIN - 140.0 - desktop_text_width(tag_label, 11.0)).clamp(min=MARGIN, max=100000.0),
-        btn_y + 14.0,
-        130.0,
-        16.0,
-      ).unwrap(),
-      hint,
-      11.0,
-      theme.sys,
-    )
-  }
-  // ---- Layout metrics (transcript width shrinks with sidebar/workspace) ----
-  let content_left = MARGIN + sidebar_w
-  let content_right = state.width - workspace_w - MARGIN - 14.0
-  // ---- Chat header（会话标题 / 模式 / 子智能体数量）----
-  let ch_h = 46.0
-  let ch_top = toolbar_top + TOOLBAR_H
-  let ch_w = (content_right - content_left).clamp(min=1.0, max=100000.0)
-  push_quad(
-    @primitives.Rect::new(content_left, ch_top, ch_w, ch_h).unwrap(),
-    theme.bg,
-  )
-  push_quad(
-    @primitives.Rect::new(content_left, ch_top + ch_h - 1.0, ch_w, 1.0).unwrap(),
-    theme.border,
-  )
-  if state.active_session >= 0 && state.active_session < state.sessions.length() {
-    let act = state.sessions[state.active_session]
-    let title = if act.title == "" { "新会话" } else { act.title }
-    emit_text(
-      @primitives.Rect::new(content_left + 4.0, ch_top + 12.0, ch_w - 240.0, 22.0).unwrap(),
-      title,
-      15.0,
-      theme.fg,
-    )
-    let mode = if act.parent != 0 {
-      "子智能体 · " + act.agent_name
-    } else if ctx.ui.val.multi_agent {
-      "多智能体协作"
-    } else {
-      "单智能体"
-    }
-    let kids = desktop_child_count(state, act.id)
-    let badge = if kids > 0 { "\{mode} · \{kids} 个子会话" } else { mode }
-    let bw = desktop_text_width(badge, 10.5) + 20.0
-    let bx = (content_left + ch_w - bw - 4.0).clamp(min=content_left, max=content_right)
-    push_quad(
-      @primitives.Rect::new(bx, ch_top + 13.0, bw, 22.0).unwrap(),
-      theme.msg_user_bg,
-    )
-    emit_text(
-      @primitives.Rect::new(bx + 10.0, ch_top + 16.0, bw - 14.0, 16.0).unwrap(),
-      badge,
-      10.5,
-      theme.dim,
-    )
-  }
-  let transcript_top = toolbar_top + TOOLBAR_H + ch_h + SP_2 + notice_h
-  let input_height = desktop_input_height(state)
-  let input_top = state.height - STATUS_H - input_height - SP_3
-  let send_x = state.width - workspace_w - MARGIN - SEND_W
-  let input_w = (send_x - 8.0 - content_left).clamp(min=80.0, max=100000.0)
-  let box_rect = @primitives.Rect::new(content_left, input_top, input_w, input_height).unwrap()
-  let send_rect = @primitives.Rect::new(send_x, input_top, SEND_W, input_height).unwrap()
-  let msgs_rect = @primitives.Rect::new(
-    content_left,
-    transcript_top,
-    (content_right - content_left).clamp(min=20.0, max=100000.0),
-    (input_top - 10.0 - transcript_top).clamp(min=0.0, max=100000.0),
-  ).unwrap()
-  let track_rect = @primitives.Rect::new(
-    state.width - workspace_w - 8.0,
-    transcript_top,
-    4.0,
-    msgs_rect.size().height(),
-  ).unwrap()
-  // fixed welcome block: pinned to the top of the transcript, never scrolls
-  let welcome_bottom = transcript_top + WELCOME_H
-  let content_top = welcome_bottom
-  let max_units = ((msgs_rect.size().width()) / (FONT_SIZE * 0.62)).to_int().clamp(min=10, max=200)
-  let total_lines = desktop_total_lines(ctx, state, max_units)
-  let visible = ((input_top - 10.0 - welcome_bottom) / LINE_HEIGHT).to_int()
-  let max_scroll = if total_lines > visible && visible > 0 { total_lines - visible } else { 0 }
-  let scroll = state.scroll.clamp(min=0, max=max_scroll)
-  let track_h = track_rect.size().height()
-  let thumb_h = if total_lines > 0 {
-    ((track_h * visible.clamp(min=1, max=100000).to_double() / total_lines.to_double()).clamp(min=28.0, max=track_h))
-  } else {
-    track_h
-  }
-  // thumb 语义：scroll=0（最新）→ thumb 在底部；scroll 增大（回看历史）→ 上移
-  let thumb_top = if max_scroll > 0 {
-    track_rect.top() + (1.0 - scroll.to_double() / max_scroll.to_double()) * (track_h - thumb_h)
-  } else {
-    track_rect.top() + track_h - thumb_h
-  }
-  let thumb_rect = @primitives.Rect::new(track_rect.left(), thumb_top, 4.0, thumb_h).unwrap()
-  // persist layout for hit-testing before rendering
-  ctx.layout.val = UiLayout::{
-    input_rect: box_rect,
-    input_track_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    input_thumb_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    input_line_rects: [],
-    msg_line_rects: [],
-    send_rect,
-    msgs_rect,
-    track_rect,
-    thumb_rect,
-    scrollable: max_scroll,
-    dropdown_items: [],
-    panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tb_sessions_rect,
-    tb_workspace_rect,
-    sidebar_rect: @primitives.Rect::new(0.0, toolbar_top, SIDEBAR_W, state.height - toolbar_top - STATUS_H).unwrap(),
-    sidebar_items: [],
-    sidebar_del_rects: [],
-    workspace_rect: @primitives.Rect::new(state.width - WORKSPACE_W, toolbar_top, WORKSPACE_W, state.height - toolbar_top - STATUS_H).unwrap(),
-    reasoning_headers: [],
-    tool_headers: [],
-    att_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    inp_ws_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    inp_model_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    ws_panel_items: [],
-    ws_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    model_panel_items: [],
-    model_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    confirm_allow_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    confirm_always_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    confirm_deny_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    exit_stop_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    exit_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    help_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    help_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    quick_prompts: [],
-    welcome_actions: [],
-    tb_settings_rect: tb_settings_rect,
-    menu_rects,
-    sidebar_new_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    sidebar_refresh_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    sidebar_search_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    sidebar_menu_rects: [],
-    workspace_refresh_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    workspace_pick_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    workspace_file_rects: [],
-    model_manage_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-settings_nav_rects: [],
-    settings_card_edit_rects: [],
-    settings_toggle_rects: [],
-    settings_plugin_toggle_rects: [],
-    settings_plugin_reload_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_plugin_open_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_plugin_sample_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_mode_toggle_rects: [],
-    settings_openfile_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_edit_save_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_edit_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    att_remove_rects: [],
-    delgen_stop_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    delgen_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_preset_rects: [],
-    settings_list_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_field_rects: [],
-    settings_theme_rects: [],
-    settings_model_rects: [],
-    settings_model_del_rects: [],
-    settings_add_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_save_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    settings_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_panel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_panel_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_close_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_tab_rects: [],
-    tasks_search_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_new_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_empty_new_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_item_rects: [],
-    tasks_del_rects: [],
-    tasks_toggle_rects: [],
-    tasks_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_create_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_field_rects: [],
-    tasks_loc_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_ws_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_repeat_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_tz_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_dd_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_dd_item_rects: [],
-    tasks_date_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_time_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-    tasks_list_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-  }
-  // ---- Welcome block (fixed, does not scroll) / 空状态引导卡片 ----
-  if state.msgs.length() == 0 {
-    let avail_w = (content_right - content_left).clamp(min=60.0, max=100000.0)
-    let avail_h = (input_top - SP_3 - transcript_top).clamp(min=60.0, max=100000.0)
-    let card_w = 580.0.clamp(min=60.0, max=avail_w)
-    let card_h = 348.0.clamp(min=60.0, max=avail_h)
-    let cx = content_left + (avail_w - card_w) * 0.5
-    let cy = transcript_top + (avail_h - card_h) * 0.5
-    push_quad(
-      @primitives.Rect::new(cx - 1.0, cy - 1.0, card_w + 2.0, card_h + 2.0).unwrap(),
-      theme.border,
-    )
-    push_quad(@primitives.Rect::new(cx, cy, card_w, card_h).unwrap(), theme.panel)
-    // soft accent strip on top
-    push_quad(@primitives.Rect::new(cx, cy, card_w, 2.0).unwrap(), theme.accent)
-    // icon tile
-    let icon_size = 64.0
-    let icon_x = cx + (card_w - icon_size) * 0.5
-    let icon_y = cy + 26.0
-    push_quad(
-      @primitives.Rect::new(icon_x - 1.0, icon_y - 1.0, icon_size + 2.0, icon_size + 2.0).unwrap(),
-      theme.accent,
-    )
-    push_quad(
-      @primitives.Rect::new(icon_x, icon_y, icon_size, icon_size).unwrap(),
-      theme.input_box,
-    )
-    emit_text(
-      @primitives.Rect::new(icon_x + 20.0, icon_y + 15.0, 44.0, 42.0).unwrap(),
-      "M",
-      32.0,
-      theme.accent,
-    )
-    let title = "全功能 Agent 客户端 · 模型 / 工具 / 会话"
-    let title_w = desktop_text_width(title, 19.0)
-    emit_text(
-      @primitives.Rect::new(cx + (card_w - title_w) * 0.5, cy + 104.0, title_w + 8.0, 28.0).unwrap(),
-      title,
-      19.0,
-      theme.fg,
-    )
-    let subtitle = "选择一个会话开始工作，或用下面的快捷方式快速操作"
-    let sub_w = desktop_text_width(subtitle, SMALL_SIZE)
-    emit_text(
-      @primitives.Rect::new(cx + (card_w - sub_w) * 0.5, cy + 134.0, sub_w + 8.0, 20.0).unwrap(),
-      subtitle,
-      SMALL_SIZE,
-      theme.dim,
-    )
-    // quick prompt chips (clickable -> fill input)
-    let prompts : Array[String] = ["✦ 写一个爬虫程序", "✦ 分析这个项目", "✦ 修复一个 bug"]
-    let chip_h = 30.0
-    let chip_gap = SP_2
-    let widths : Array[Double] = []
-    let mut total_w = 0.0
-    for p in prompts {
-      let w = desktop_text_width(p, SMALL_SIZE) + SP_5
-      widths.push(w)
-      total_w = total_w + w
-    }
-    total_w = total_w + chip_gap * (prompts.length() - 1).to_double()
-    let mut px = cx + (card_w - total_w) * 0.5
-    let py = cy + 172.0
-    let quick_rects : Array[(String, @primitives.Rect)] = []
-    for i, p in prompts {
-      let w = widths[i]
-      let r = @primitives.Rect::new(px, py, w, chip_h).unwrap()
-      let hovered = pt_in(r, hp0)
-      push_quad(r, if hovered { theme.border } else { theme.input_box })
-      emit_text(
-        @primitives.Rect::new(px + SP_3, py + 5.0, w - 2.0 * SP_3, 20.0).unwrap(),
-        p,
-        SMALL_SIZE,
-        if hovered { theme.header } else { theme.dim },
-      )
-      let clean = if p.has_prefix("✦ ") { @mooncoder.js_substr(p, 2, p.length() - 2) } else { p }
-      quick_rects.push((clean, r))
-      px = px + w + chip_gap
-    }
-    // keyboard shortcut hints (static chips)
-    let keys : Array[String] = ["Ctrl+,  设置", "Ctrl+N  新建会话", "Ctrl+Shift+C  复制回复"]
-    let kw : Array[Double] = []
-    let mut ktotal = 0.0
-    for k in keys {
-      let w = desktop_text_width(k, 11.0) + 22.0
-      kw.push(w)
-      ktotal = ktotal + w
-    }
-    ktotal = ktotal + chip_gap * (keys.length() - 1).to_double()
-    let mut kx = cx + (card_w - ktotal) * 0.5
-    let ky = cy + 226.0
-    let key_rects : Array[(Int, @primitives.Rect)] = []
-    for i, k in keys {
-      let w = kw[i]
-      let kr = @primitives.Rect::new(kx, ky, w, 26.0).unwrap()
-      let kh = pt_in(kr, hp0)
-      push_quad(kr, if kh { theme.msg_user_bg } else { theme.bg })
-      emit_text(
-        @primitives.Rect::new(kx + 11.0, ky + 5.0, w - 16.0, 18.0).unwrap(),
-        k,
-        11.0,
-        if kh { theme.header } else { theme.dim },
-      )
-      key_rects.push((i, kr))
-      kx = kx + w + chip_gap
-    }
-    let hint = "提示：Ctrl+, 打开设置 · /settings 同效 · Esc 关闭面板"
-    let hint_w = desktop_text_width(hint, 11.0)
-    emit_text(
-      @primitives.Rect::new(cx + (card_w - hint_w) * 0.5, cy + card_h - 38.0, hint_w + 8.0, 18.0).unwrap(),
-      hint,
-      11.0,
-      theme.dim,
-    )
-    let lq = ctx.layout.val
-    ctx.layout.val = { ..lq, quick_prompts: quick_rects, welcome_actions: key_rects }
-  } else {
-    emit_text(
-      @primitives.Rect::new(content_left, transcript_top + 2.0, content_right - content_left, LINE_HEIGHT).unwrap(),
-      "欢迎。输入消息并按 Enter 发送。",
-      FONT_SIZE,
-      theme.fg,
-    )
-    emit_text(
-      @primitives.Rect::new(content_left, transcript_top + LINE_HEIGHT + SP_1, content_right - content_left, LINE_HEIGHT).unwrap(),
-      "/config 查看配置 · /themes 查看配色 · Ctrl+, 打开设置",
-      SMALL_SIZE,
-      theme.dim,
-    )
-    emit_text(
-      @primitives.Rect::new(content_left, transcript_top + LINE_HEIGHT + 22.0, content_right - content_left, LINE_HEIGHT).unwrap(),
-      "菜单：会话 · 视图 · 设置 · 帮助（Esc 关闭面板）",
-      SMALL_SIZE,
-      theme.dim,
-    )
-  }
-  // ---- 会话压缩提示条（早期消息已折叠为摘要，原文仍保留）----
-  if state.msgs.length() > 0 && state.active_session >= 0 &&
-    state.active_session < state.sessions.length() {
-    let act = state.sessions[state.active_session]
-    if act.summary != "" {
-      // 放在顶部提示行之下、消息区之上，避免与欢迎提示重叠。
-      let cr = @primitives.Rect::new(
-        content_left,
-        transcript_top + 62.0,
-        (content_right - content_left).clamp(min=40.0, max=100000.0),
-        22.0,
-      ).unwrap()
-      push_quad(cr, theme.msg_user_bg)
-      emit_text(
-        @primitives.Rect::new(content_left + 10.0, transcript_top + 65.0, (content_right - content_left - 20.0).clamp(min=40.0, max=100000.0), 18.0).unwrap(),
-        "⛶ 已压缩较早的 \{act.compressed_upto} 条消息为摘要 · 原始记录仍可回看 · /compress 手动压缩",
-        10.5,
-        theme.dim,
-      )
-    }
-  }
-  // ---- Transcript (newest at the bottom, older lines scroll up) ----
-  let rendered : Array[@scene.SceneItem] = []
-  let reasoning_rects : Array[(Int, @primitives.Rect)] = []
-  let tool_rects : Array[(Int, @primitives.Rect)] = []
-  let msg_line_rects : Array[(Int, Int, Int, @primitives.Rect)] = []
-  let (sel_m1, sel_o1, sel_m2, sel_o2) = desktop_msg_sel_range(state)
-  let sel_visible = sel_m1 >= 0 && (sel_m1 != sel_m2 || sel_o1 != sel_o2)
-  let max_units_small = (max_units.to_double() * FONT_SIZE / SMALL_SIZE).to_int().clamp(min=10, max=300)
-  let mut row_y = input_top - 10.0 + scroll.to_double() * LINE_HEIGHT
-  let total = state.msgs.length()
-  let mut index = total
-  let mut stop = false
-  while index > 0 && !stop {
-    index -= 1
-    let msg = state.msgs[index]
-    let lines = desktop_msg_lines(ctx, msg, index, max_units)
-    let color = match msg.role {
-      "user" => theme.user
-      "ai" => theme.ai
-      _ => theme.sys
-    }
-    let msg_bg = match msg.role {
-      "user" => Some(theme.msg_user_bg)
-      "ai" => Some(theme.msg_ai_bg)
-      _ => None
-    }
-    // Build the full top-down row list: reasoning fold, tool fold, content.
-    let rows : Array[(String, Double, @primitives.Color)] = []
-    let mut reason_hdr = -1
-    let mut tool_hdr = -1
-    if msg.reasoning != "" {
-      reason_hdr = rows.length()
-      let head = if msg.show_reasoning {
-        "▾ 思考过程"
-      } else {
-        "▸ 思考过程（\{desktop_char_count(msg.reasoning)} 字）"
-      }
-      rows.push((head, SMALL_SIZE, theme.dim))
-      if msg.show_reasoning {
-        for l in desktop_wrap_cached(ctx, "\{index}:r", msg.reasoning, max_units_small) {
-          rows.push((l, SMALL_SIZE, theme.dim))
-        }
-      }
-    }
-    if msg.tool_log.length() > 0 {
-      tool_hdr = rows.length()
-      let head = if msg.show_tools {
-        "▾ 工具调用（\{msg.tool_log.length()}）"
-      } else {
-        "▸ 工具调用（\{msg.tool_log.length()}）"
-      }
-      rows.push((head, SMALL_SIZE, theme.sys))
-      if msg.show_tools {
-        for ti, entry in msg.tool_log {
-          for l in desktop_wrap_cached(ctx, "\{index}:t\{ti}", entry, max_units_small) {
-            rows.push((l, SMALL_SIZE, theme.sys))
-          }
-        }
-      }
-    }
-    for l in lines {
-      rows.push((l, if msg.role == "sys" { SMALL_SIZE } else { FONT_SIZE }, color))
-    }
-    let content_row_start = rows.length() - lines.length()
-    let spans = if msg.role == "sys" {
-      []
-    } else {
-      desktop_wrap_spans(msg.text, max_units)
-    }
-    let content_height = rows.length().to_double() * LINE_HEIGHT
-    // message background + role accent bar (always on the left)
-    let role_label = if msg.agent != "" {
-      "◈ 协作 · " + msg.agent
-    } else {
-      match msg.role {
-        "user" => "你"
-        "ai" => "mooncoder"
-        _ => ""
-      }
-    }
-    match msg_bg {
-      Some(bg) => {
-        let mut top = row_y - content_height - MSG_PAD * 2.0
-        let mut height = content_height + MSG_PAD * 2.0
-        if top < content_top {
-          height = height - (content_top - top)
-          top = content_top
-        }
-        // 底界裁剪：背景越界到输入区以下的部分不绘制
-        let transcript_bottom = input_top - 8.0
-        if top + height > transcript_bottom {
-          height = height - (top + height - transcript_bottom)
-        }
-        if height > 0.0 {
-          push_quad(
-            @primitives.Rect::new(content_left - 6.0, top, content_right - content_left + 12.0, height).unwrap(),
-            bg,
-          )
-          push_quad(
-            @primitives.Rect::new(content_left - 6.0, top + 2.0, 3.0, (height - 4.0).clamp(min=0.0, max=100000.0)).unwrap(),
-            color,
-          )
-          // 角色名（小圆点 + 小字，底色块上方）
-          if role_label != "" && top - ROLE_LABEL_H - 2.0 >= content_top {
-            push_quad(
-              @primitives.Rect::new(content_left, top - ROLE_LABEL_H + 3.0, 6.0, 6.0).unwrap(),
-              color,
-            )
-            emit_text(
-              @primitives.Rect::new(
-                content_left + 11.0,
-                top - ROLE_LABEL_H - 2.0,
-                (content_right - content_left - 11.0).clamp(min=40.0, max=100000.0),
-                ROLE_LABEL_H,
-              ).unwrap(),
-              role_label,
-              11.0,
-              if msg.agent != "" { theme.header } else { theme.dim },
-            )
-          }
-        }
-      }
-      None => ()
-    }
-    row_y = row_y - MSG_PAD
-    let mut ri = rows.length()
-    let transcript_bottom = input_top - 8.0
-    while ri > 0 {
-      ri -= 1
-      let (txt, size, rcol) = rows[ri]
-      let height = LINE_HEIGHT
-      let top = row_y - height
-      if top < content_top {
-        stop = true
-        break
-      }
-      // 底界裁剪：滚动偏移使新消息行落到输入区以下时，越界行不绘制
-      //（继续向上渲染仍可见的旧行）
-      if top >= transcript_bottom {
-        row_y = top
-        continue
-      }
-      // all messages are left-aligned (user kept its role color bar)
-      let line_left = content_left
-      let bounds = @primitives.Rect::new(
-        line_left,
-        top,
-        (content_right - line_left + 2.0).clamp(min=1.0, max=100000.0),
-        height,
-      ).unwrap()
-      // 消息文本选择：登记行命中区，并在文字下方绘制高亮
-      let si = ri - content_row_start
-      if si >= 0 && si < spans.length() {
-        let (line_txt, span_start, span_end) = spans[si]
-        msg_line_rects.push((index, span_start, span_end, bounds))
-        if sel_visible && index >= sel_m1 && index <= sel_m2 {
-          let a0 = if index == sel_m1 { sel_o1 } else { span_start }
-          let b0 = if index == sel_m2 { sel_o2 } else { span_end }
-          let local_a = a0.clamp(min=span_start, max=span_end)
-          let local_b = b0.clamp(min=span_start, max=span_end)
-          if local_b > local_a {
-            let x1 = line_left + desktop_prefix_width(line_txt, local_a - span_start, size)
-            let x2 = line_left + desktop_prefix_width(line_txt, local_b - span_start, size)
-            if x2 > x1 {
-              push_quad(
-                @primitives.Rect::new(x1, top + 1.0, x2 - x1, height - 2.0).unwrap(),
-                theme.accent,
-              )
-            }
-          }
-        }
-      }
-      let id = next_id
-      next_id += 1UL
-      // 同一 sanitize 通道：wrap 已拆行，但消息文本里的 emoji 仍需剔除
-      let safe_txt = desktop_sanitize_line(txt)
-      let safe_txt = if safe_txt.length() > 1000 {
-        @mooncoder.js_substr(safe_txt, 0, 1000) + "…"
-      } else {
-        safe_txt
-      }
-      let clamped = if size > 32.0 { 32.0 } else { size }
-      match
-        @scene.SceneItem::text(
-          id,
-          bounds,
-          safe_txt,
-          clamped,
-          rcol,
-          @scene.AffineTransform::identity(),
-          1.0,
-          None,
-        ) {
-        Ok(item) => rendered.push(item)
-        Err(_) => ()
-      }
-      // fold headers register their hit rects for pointer handling
-      if ri == reason_hdr {
-        reasoning_rects.push((index, bounds))
-      }
-      if ri == tool_hdr {
-        tool_rects.push((index, bounds))
-      }
-      row_y = top
-    }
-    if stop {
-      break
-    }
-    row_y = row_y - MSG_PAD - MSG_GAP
-  }
-  // rendered was collected newest-first; push reversed so ids ascend visually
-  for i = rendered.length() - 1; i >= 0; i = i - 1 {
-    items.push(rendered[i])
-  }
-  // register fold-header hit rects for pointer handling
-  let l0 = ctx.layout.val
-  ctx.layout.val = {
-    ..l0,
-    reasoning_headers: reasoning_rects,
-    tool_headers: tool_rects,
-    msg_line_rects,
-  }
-  // ---- Input box + send button ----
-  // 焦点时边框用 accent，失焦用灰色边框
-  let border_color = if state.input_focused {
-    theme.accent
-  } else {
-    theme.border
-  }
-  push_quad(
-    @primitives.Rect::new(
-      content_left - 1.0,
-      input_top - 1.0,
-      input_w + 2.0,
-      input_height + 2.0,
-    ).unwrap(),
-    border_color,
-  )
-  push_quad(
-    @primitives.Rect::new(content_left, input_top, input_w, input_height).unwrap(),
-    theme.input_box,
-  )
-  if state.input_focused {
-    push_quad(
-      @primitives.Rect::new(content_left, input_top, input_w, 2.0).unwrap(),
-      theme.accent,
-    )
-  }
-  let input_lines = desktop_split_lines(state.input)
-  let input_line_rects : Array[(Int, @primitives.Rect)] = []
-  let (isel_a, isel_b) = desktop_input_sel_range(state)
-  let sel_on = state.input_focused && isel_b > isel_a
-  let measured_input = state.input.length() <= 4000
-  // 附件条占位（按钮行之下、文本行之上）：有附件时文本行整体下移一行
-  let att_row_h = if state.attachments.length() > 0 { 30.0 } else { 0.0 }
-  let att_remove_rects : Array[(Int, @primitives.Rect)] = []
-  if state.attachments.length() > 0 {
-    let mut chip_x = content_left + 12.0
-    let chip_y = input_top + 34.0
-    let chip_h = 24.0
-    for ai, apath in state.attachments {
-      let kind = desktop_att_kind(apath)
-      let label = "\{desktop_att_tag(kind)} \{desktop_att_name(apath)}"
-      let label_w = desktop_text_width(label, SMALL_SIZE).clamp(min=40.0, max=360.0)
-      let chip_w = label_w + 26.0
-      let chip_r = @primitives.Rect::new(chip_x, chip_y, chip_w, chip_h).unwrap()
-      push_quad(chip_r, theme.msg_user_bg)
-      emit_text(
-        @primitives.Rect::new(chip_x + 8.0, chip_y + 4.0, label_w + 6.0, 18.0).unwrap(),
-        label,
-        SMALL_SIZE,
-        if kind == 1 { theme.sys } else { theme.fg },
-      )
-      // ✕ 移除按钮（chip 右端）
-      let xr = @primitives.Rect::new(chip_x + chip_w - 18.0, chip_y + 4.0, 16.0, 16.0).unwrap()
-      emit_text(
-        @primitives.Rect::new(xr.left(), xr.top() + 1.0, 16.0, 16.0).unwrap(),
-        "✕",
-        10.0,
-        if pt_in(xr, hp0) { theme.danger } else { theme.dim },
-      )
-      att_remove_rects.push((ai, xr))
-      chip_x = chip_x + chip_w + 6.0
-      if chip_x > content_right - 80.0 {
-        // 超宽横向截断（后续 chip 以 +N 表示）
-        let more = state.attachments.length() - ai - 1
-        if more > 0 {
-          emit_text(
-            @primitives.Rect::new(chip_x, chip_y + 4.0, 80.0, 18.0).unwrap(),
-            "+\{more} …",
-            SMALL_SIZE,
-            theme.dim,
-          )
-        }
-        break
-      }
-    }
-    let la = ctx.layout.val
-    ctx.layout.val = { ..la, att_remove_rects }
-  }
-  let mut line_start = 0
-  let mut li = 0
-  // 输入框容器封顶 6 行：可视窗口（首行号）跟随光标所在行——光标行必须可见，
-  // 超出容器的行不绘制（Bug：长文本溢出容器画到输入区外/状态栏上）。
-  let visible_rows = 6
-  let total_rows = input_lines.length()
-  let max_view = if total_rows > visible_rows { total_rows - visible_rows } else { 0 }
-  let (caret_row0, _) = desktop_caret_loc(state.input, state.input_caret)
-  let mut view = state.input_view_row
-  let mut manual = state.input_view_manual
-  if view > max_view {
-    view = max_view
-  }
-  // 手动滚动后暂停自动跟随；只有光标位置变化（输入/点击/移动光标）才恢复跟随，
-  // 否则向上翻看历史时会被“光标在末尾”立刻拉回底部。
-  if manual && state.input_caret != state.input_manual_caret {
-    manual = false
-  }
-  if !manual {
-    if caret_row0 < view {
-      view = caret_row0
-    }
-    if caret_row0 >= view + visible_rows {
-      view = caret_row0 - visible_rows + 1
-    }
-    if view > max_view {
-      view = max_view
-    }
-  }
-  if view < 0 {
-    view = 0
-  }
-  if view != state.input_view_row || manual != state.input_view_manual {
-    ctx.state.val = { ..state, input_view_row: view, input_view_manual: manual }
-  }
-  for line in input_lines {
-    if li < view || li >= view + visible_rows {
-      // 容器裁剪：视口外的行不绘制（命中区也不注册）
-      line_start += line.length() + 1
-      li += 1
-      continue
-    }
-    let line_rect = @primitives.Rect::new(
-      content_left + 12.0,
-      input_top + 36.0 + att_row_h + (li - view).to_double() * LINE_HEIGHT,
-      (input_w - 24.0).clamp(min=1.0, max=100000.0),
-      LINE_HEIGHT,
-    ).unwrap()
-    input_line_rects.push((line_start, line_rect))
-    if sel_on {
-      let line_end = line_start + line.length()
-      let s = if isel_a > line_start { isel_a } else { line_start }
-      let e = if isel_b < line_end { isel_b } else { line_end }
-      if e > s {
-        let x1 = line_rect.left() + desktop_line_prefix_width(line, s - line_start, FONT_SIZE, measured_input)
-        let x2 = line_rect.left() + desktop_line_prefix_width(line, e - line_start, FONT_SIZE, measured_input)
-        if x2 > x1 {
-          push_quad(
-            @primitives.Rect::new(x1, line_rect.top() + 1.0, x2 - x1, LINE_HEIGHT - 2.0).unwrap(),
-            theme.accent,
-          )
-        }
-      }
-    }
-    if line != "" {
-      emit_text(line_rect, line, FONT_SIZE, theme.fg)
-    }
-    line_start += line.length() + 1
-    li += 1
-  }
-  if state.input == "" && view == 0 {
-    emit_text(
-      @primitives.Rect::new(content_left + 12.0, input_top + 36.0 + att_row_h, input_w - 24.0, 24.0).unwrap(),
-      if state.busy { "正在生成回复…" } else { "发消息或创建任务，/ 调用指令，@ 文件或对话" },
-      FONT_SIZE,
-      theme.dim,
-    )
-  }
-  let l1 = ctx.layout.val
-  ctx.layout.val = { ..l1, input_line_rects }
-  // 输入框滚动条（内容超容器封顶时渲染）：轨道 4px @ 容器右缘内侧，
-  // thumb 位置 = 视口在文本内容中的比例；与 transcript 滚动条同款样式。
-  if max_view > 0 {
-    let track_x = content_left + input_w - 8.0
-    let track_top = input_top + 36.0 + att_row_h
-    let track_h = visible_rows.to_double() * LINE_HEIGHT
-    let track_r = @primitives.Rect::new(track_x, track_top, 4.0, track_h).unwrap()
-    let thumb_h = (track_h * visible_rows.to_double() / total_rows.to_double()).clamp(min=16.0, max=track_h)
-    let thumb_y = track_r.top() + (view.to_double() / max_view.to_double()) * (track_h - thumb_h)
-    let thumb_r = @primitives.Rect::new(track_x, thumb_y, 4.0, thumb_h).unwrap()
-    let dragging = ctx.input_scroll_grab.val is Some(_)
-    push_quad(track_r, theme.border)
-    push_quad(thumb_r, if dragging || pt_in(thumb_r, hp0) { theme.header } else { theme.dim })
-    let l2 = ctx.layout.val
-    ctx.layout.val = { ..l2, input_track_rect: track_r, input_thumb_rect: thumb_r }
-  }
-  // 输入光标：按实际 caret 位置绘制，500ms 闪烁；busy 隐藏；视口外不画
-  if state.input_focused && !state.busy {
-    let (ci, ccol) = desktop_caret_loc(state.input, state.input_caret)
-    if ci >= view && ci < view + visible_rows {
-      let cline = input_lines[ci]
-      let blink_on = ((@mooncoder.js_now_ms() / 500.0) % 2.0) < 1.0
-      if blink_on {
-        let caret_x = content_left + 12.0 + desktop_line_prefix_width(cline, ccol, FONT_SIZE, measured_input)
-        let caret_r = @primitives.Rect::new(
-          caret_x,
-          input_top + 36.0 + att_row_h + (ci - view).to_double() * LINE_HEIGHT + 2.0,
-          2.0,
-          LINE_HEIGHT - 4.0,
-        ).unwrap()
-        push_quad(caret_r, theme.accent)
-      }
-    }
-  }
-  // send button: idle+input = 发送（accent）；当前会话生成中 = ⏹ 停止（danger）；
-  // 后台会话生成中且本会话空闲 = 正常发送（允许并发多会话生成）
-  let active_gen = desktop_active_generating(state)
-  let send_enabled = !active_gen && state.input != ""
-  let send_white = desktop_c(255, 255, 255)
-  let send_bg = if active_gen {
-    theme.danger
-  } else if send_enabled {
-    theme.accent
-  } else {
-    theme.border
-  }
-  let send_fg = if active_gen {
-    send_white
-  } else if !send_enabled {
-    theme.dim
-  } else {
-    send_white
-  }
-  push_quad(send_rect, send_bg)
-  if send_enabled {
-    push_quad(
-      @primitives.Rect::new(send_x + 2.0, input_top + 2.0, SEND_W - 4.0, 2.0).unwrap(),
-      theme.header,
-    )
-  }
-  emit_text(
-    @primitives.Rect::new(send_x + 14.0, input_top + input_height * 0.5 - 11.0, SEND_W - 22.0, 22.0).unwrap(),
-    if active_gen { "⏹ 停止" } else { "发送 ↵" },
-    FONT_SIZE,
-    send_fg,
-  )
-  // ---- Scrollbar ----
-  if max_scroll > 0 {
-    push_quad(track_rect, theme.border)
-    push_quad(thumb_rect, if ctx.scroll_drag.val != None { theme.header } else { theme.dim })
-  }
-  // ---- Input-row tool buttons: 附件 / 工作区▾ / 模型▾（输入框容器内部首行）----
-  let btnrow_y = input_top + 5.0
-  let att_rect = @primitives.Rect::new(content_left + 8.0, btnrow_y, 70.0, 22.0).unwrap()
-  let inp_ws_rect = @primitives.Rect::new(content_left + 84.0, btnrow_y, 110.0, 22.0).unwrap()
-  let inp_model_rect = @primitives.Rect::new(content_left + 200.0, btnrow_y, 128.0, 22.0).unwrap()
-  let ws_open = ctx.panel_open.val == 1
-  let mdl_open = ctx.panel_open.val == 2
-  push_quad(
-    att_rect,
-    if pt_in(att_rect, hp0) { theme.border } else { theme.panel },
-  )
-  emit_text(
-    @primitives.Rect::new(content_left + 10.0, btnrow_y + 3.0, 58.0, 16.0).unwrap(),
-    "⊕ 附件",
-    SMALL_SIZE,
-    if pt_in(att_rect, hp0) { theme.header } else { theme.fg },
-  )
-  push_quad(
-    inp_ws_rect,
-    if pt_in(inp_ws_rect, hp0) || ws_open { theme.border } else { theme.panel },
-  )
-  emit_text(
-    @primitives.Rect::new(content_left + 86.0, btnrow_y + 3.0, 100.0, 16.0).unwrap(),
-    "▤ " + desktop_basename(ctx.workspace_path.val),
-    11.0,
-    if ws_open { theme.header } else { theme.fg },
-  )
-  push_quad(
-    inp_model_rect,
-    if pt_in(inp_model_rect, hp0) || mdl_open { theme.border } else { theme.panel },
-  )
-  emit_text(
-    @primitives.Rect::new(content_left + 202.0, btnrow_y + 3.0, 118.0, 16.0).unwrap(),
-    "◈ \{ctx.ui.val.model} ▾",
-    11.0,
-    if mdl_open { theme.header } else { theme.fg },
-  )
-  // character count + keyboard hint on the right of the tool row（容器内右侧）
-  if state.input != "" {
-    let count = "\{desktop_char_count(state.input)} 字"
-    emit_text(
-      @primitives.Rect::new(
-        (content_left + input_w - desktop_text_width(count, 11.0) - 12.0).clamp(min=content_left, max=100000.0),
-        btnrow_y + 4.0,
-        100.0,
-        16.0,
-      ).unwrap(),
-      count,
-      11.0,
-      theme.dim,
-    )
-  }
-  // ---- Sessions sidebar (left, DeepSeek Harness 风格) ----
-  let sidebar_item_rects : Array[(Int, @primitives.Rect)] = []
-  let sidebar_del_rects : Array[(Int, @primitives.Rect)] = []
-  let sidebar_menu_rects : Array[(Int, @primitives.Rect)] = []
-  let mut sidebar_new_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-  let mut sidebar_refresh_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-  let mut sidebar_search_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-  if ctx.sidebar_open.val {
-    let panel_top = toolbar_top + TOOLBAR_H
-    let panel_h = (state.height - panel_top - STATUS_H).clamp(min=0.0, max=100000.0)
-    push_quad(
-      @primitives.Rect::new(0.0, panel_top, SIDEBAR_W, panel_h).unwrap(),
-      theme.panel,
-    )
-    push_quad(
-      @primitives.Rect::new(SIDEBAR_W, panel_top, 1.0, panel_h).unwrap(),
-      theme.border,
-    )
-    // 顶部：整宽「新建会话」按钮（参考 DeepSeek Harness）
-    sidebar_new_rect = @primitives.Rect::new(12.0, panel_top + 12.0, SIDEBAR_W - 24.0, 38.0).unwrap()
-    let new_hover = pt_in(sidebar_new_rect, hp0)
-    push_quad(
-      sidebar_new_rect,
-      if new_hover { theme.msg_user_bg } else { theme.bg },
-    )
-    push_quad(
-      @primitives.Rect::new(sidebar_new_rect.left(), sidebar_new_rect.top(), 3.0, 38.0).unwrap(),
-      theme.accent,
-    )
-    emit_text(
-      @primitives.Rect::new(sidebar_new_rect.left() + 16.0, panel_top + 21.0, SIDEBAR_W - 50.0, 20.0).unwrap(),
-      "＋  新建会话",
-      13.0,
-      if new_hover { theme.header } else { theme.fg },
-    )
-    // 菜单：插件 / 自动化任务 / 更多
-    let menu_labels : Array[String] = ["◇  插件", "⏱  自动化任务", "⋯  更多"]
-    let mut my = panel_top + 56.0
-    for mi, label in menu_labels {
-      let mr = @primitives.Rect::new(12.0, my, SIDEBAR_W - 24.0, 30.0).unwrap()
-      let mh = pt_in(mr, hp0)
-      if mh {
-        push_quad(mr, theme.msg_user_bg)
-      }
-      emit_text(
-        @primitives.Rect::new(22.0, my + 7.0, SIDEBAR_W - 44.0, 18.0).unwrap(),
-        label,
-        SMALL_SIZE,
-        if mh { theme.header } else { theme.fg },
-      )
-      sidebar_menu_rects.push((mi, mr))
-      my += 32.0
-    }
-    // 工作区分组标题 + 刷新
-    let ws_title = "工作区 · " + desktop_basename(ctx.workspace_path.val)
-    emit_text(
-      @primitives.Rect::new(16.0, panel_top + 160.0, SIDEBAR_W - 52.0, 18.0).unwrap(),
-      ws_title,
-      10.5,
-      theme.dim,
-    )
-    sidebar_refresh_rect = @primitives.Rect::new(SIDEBAR_W - 34.0, panel_top + 156.0, 24.0, 24.0).unwrap()
-    let ref_hover = pt_in(sidebar_refresh_rect, hp0)
-    if ref_hover {
-      push_quad(sidebar_refresh_rect, theme.msg_user_bg)
-    }
-    emit_text(
-      @primitives.Rect::new(SIDEBAR_W - 26.0, panel_top + 161.0, 16.0, 16.0).unwrap(),
-      "↻",
-      12.0,
-      if ref_hover { theme.header } else { theme.dim },
-    )
-    // 搜索框
-    sidebar_search_rect = @primitives.Rect::new(12.0, panel_top + 184.0, SIDEBAR_W - 24.0, 30.0).unwrap()
-    let search_focus = state.sidebar_search_focus
-    push_quad(
-      @primitives.Rect::new(12.0, panel_top + 184.0, SIDEBAR_W - 24.0, 30.0).unwrap(),
-      theme.bg,
-    )
-    push_quad(
-      @primitives.Rect::new(12.0, panel_top + 184.0, SIDEBAR_W - 24.0, 1.0).unwrap(),
-      if search_focus { theme.accent } else { theme.border },
-    )
-    let search_text = if state.sidebar_query == "" { "搜索会话…" } else { state.sidebar_query }
-    emit_text(
-      @primitives.Rect::new(22.0, panel_top + 191.0, SIDEBAR_W - 48.0, 18.0).unwrap(),
-      search_text,
-      SMALL_SIZE,
-      if state.sidebar_query == "" { theme.dim } else { theme.fg },
-    )
-    if search_focus {
-      push_quad(
-        @primitives.Rect::new(
-          (22.0 + desktop_text_width(state.sidebar_query, SMALL_SIZE) + 1.0).clamp(min=22.0, max=SIDEBAR_W - 26.0),
-          panel_top + 190.0,
-          1.0,
-          18.0,
-        ).unwrap(),
-        theme.accent,
-      )
-    }
-    let q = desktop_ascii_lower(state.sidebar_query)
-    let sessions = state.sessions
-    // 父子排序：主会话后紧跟其子孙会话（任意深度），depth 决定缩进层级。
-    let order : Array[(Int, Int)] = []
-    for i, s in sessions {
-      if s.parent == 0 {
-        order.push((i, 0))
-        desktop_collect_children(sessions, s.id, 1, order)
-      }
-    }
-    // 孤立子会话（父已不存在）仍按根级别显示，避免会话“消失”。
-    for i, s in sessions {
-      if s.parent != 0 && desktop_session_index(state, s.parent) < 0 {
-        order.push((i, 0))
-      }
-    }
-    let visible : Array[(Int, Int)] = []
-    for item in order {
-      let (i, _d) = item
-      let s = sessions[i]
-      if q == "" ||
-        desktop_ascii_lower(s.title).contains(q) ||
-        desktop_ascii_lower(s.agent_name).contains(q) {
-        visible.push(item)
-      }
-    }
-    let list_top = panel_top + 224.0
-    let list_bottom = state.height - STATUS_H - 6.0
-    let visible_rows = ((list_bottom - list_top) / 46.0).to_int().clamp(min=1, max=200)
-    let max_side_scroll = (visible.length() - visible_rows).clamp(min=0, max=10000)
-    let side_scroll = ctx.sidebar_scroll.val.clamp(min=0, max=max_side_scroll)
-    let mut sy = list_top
-    let mut skipped = 0
-    for item in visible {
-      let (i, depth) = item
-      let s = sessions[i]
-      let is_child = depth > 0
-      if skipped < side_scroll {
-        skipped += 1
-        continue
-      }
-      if sy + 46.0 > list_bottom {
-        break
-      }
-      let indent = (depth * 14).to_double()
-      let r = @primitives.Rect::new(8.0 + indent, sy, SIDEBAR_W - 16.0 - indent, 42.0).unwrap()
-      let del_r = @primitives.Rect::new(SIDEBAR_W - 34.0, sy + 11.0, 22.0, 20.0).unwrap()
-      let active = i == state.active_session
-      if active || pt_in(r, hp0) || pt_in(del_r, hp0) {
-        push_quad(r, if active { theme.msg_user_bg } else { theme.bg })
-      }
-      if active {
-        push_quad(
-          @primitives.Rect::new(8.0 + indent, sy + 6.0, 3.0, 30.0).unwrap(),
-          theme.accent,
-        )
-      }
-      if is_child {
-        push_quad(
-          @primitives.Rect::new(8.0 + indent - 8.0, sy + 6.0, 1.0, 30.0).unwrap(),
-          theme.border,
-        )
-      }
-      let item_fg = if state.busy && !active { theme.dim } else if active { theme.header } else { theme.fg }
-      emit_text(
-        @primitives.Rect::new(20.0 + indent, sy + 10.0, 18.0, 18.0).unwrap(),
-        if is_child { "◈" } else { "▣" },
-        12.0,
-        if is_child { theme.ai } else if active { theme.accent } else { theme.dim },
-      )
-      if s.generating {
-        push_quad(
-          @primitives.Rect::new(SIDEBAR_W - 22.0, sy + 9.0, 8.0, 8.0).unwrap(),
-          desktop_c(76, 175, 80),
-        )
-      }
-      emit_text(
-        @primitives.Rect::new(40.0 + indent, sy + 5.0, SIDEBAR_W - 84.0 - indent, 18.0).unwrap(),
-        s.title,
-        SMALL_SIZE,
-        item_fg,
-      )
-      let rel = desktop_relative_time(s.created)
-      let meta = if s.generating {
-        "⟳ 生成中…"
-      } else {
-        let parts : Array[String] = []
-        if is_child && s.agent_name != "" {
-          parts.push("子智能体")
-        }
-        if rel != "" {
-          parts.push(rel)
-        }
-        parts.push("\{s.msgs.length()} 条")
-        if s.summary != "" {
-          parts.push("已压缩")
-        }
-        let children = desktop_child_count(state, s.id)
-        if children > 0 {
-          parts.push("\{children} 子会话")
-        }
-        let meta_sb = StringBuilder()
-        for pi, part in parts {
-          if pi > 0 {
-            meta_sb.write_string(" · ")
-          }
-          meta_sb.write_string(part)
-        }
-        meta_sb.to_string()
-      }
-      emit_text(
-        @primitives.Rect::new(40.0 + indent, sy + 23.0, SIDEBAR_W - 80.0 - indent, 14.0).unwrap(),
-        meta,
-        10.5,
-        if s.generating { desktop_c(76, 175, 80) } else { theme.dim },
-      )
-      if pt_in(r, hp0) || pt_in(del_r, hp0) {
-        emit_text(
-          @primitives.Rect::new(SIDEBAR_W - 32.0, sy + 12.0, 20.0, 18.0).unwrap(),
-          "✕",
-          SMALL_SIZE,
-          if pt_in(del_r, hp0) { theme.danger } else { theme.dim },
-        )
-      }
-      sidebar_item_rects.push((i, r))
-      sidebar_del_rects.push((i, del_r))
-      sy += 48.0
-    }
-    if sidebar_item_rects.length() == 0 {
-      emit_text(
-        @primitives.Rect::new(22.0, list_top + 8.0, SIDEBAR_W - 44.0, 18.0).unwrap(),
-        if q == "" { "（暂无会话）" } else { "（无匹配会话）" },
-        SMALL_SIZE,
-        theme.dim,
-      )
-    }
-    let l = ctx.layout.val
-    ctx.layout.val = {
-      ..l,
-      sidebar_items: sidebar_item_rects,
-      sidebar_del_rects,
-      sidebar_new_rect,
-      sidebar_refresh_rect,
-      sidebar_search_rect,
-      sidebar_menu_rects,
-    }
-  }
-  // ---- Workspace panel (right) ----
-  let mut workspace_refresh_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-  let mut workspace_pick_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-  let workspace_file_rects : Array[(String, @primitives.Rect)] = []
-  if ctx.workspace_open.val {
-    let px = state.width - WORKSPACE_W
-    let panel_top = toolbar_top + TOOLBAR_H
-    let panel_h = (state.height - panel_top - STATUS_H).clamp(min=0.0, max=100000.0)
-    push_quad(
-      @primitives.Rect::new(px, panel_top, WORKSPACE_W, panel_h).unwrap(),
-      theme.panel,
-    )
-    push_quad(
-      @primitives.Rect::new(px - 1.0, panel_top, 1.0, panel_h).unwrap(),
-      theme.border,
-    )
-    emit_text(
-      @primitives.Rect::new(px + 12.0, panel_top + 9.0, WORKSPACE_W - 110.0, 18.0).unwrap(),
-      "工作区",
-      SMALL_SIZE,
-      theme.header,
-    )
-    workspace_pick_rect = @primitives.Rect::new(px + WORKSPACE_W - 96.0, panel_top + 6.0, 54.0, 24.0).unwrap()
-    push_quad(
-      workspace_pick_rect,
-      if pt_in(workspace_pick_rect, hp0) { theme.border } else { theme.msg_user_bg },
-    )
-    emit_text(
-      @primitives.Rect::new(px + WORKSPACE_W - 84.0, panel_top + 9.0, 44.0, 18.0).unwrap(),
-      "选择…",
-      10.5,
-      if pt_in(workspace_pick_rect, hp0) { theme.header } else { theme.fg },
-    )
-    workspace_refresh_rect = @primitives.Rect::new(px + WORKSPACE_W - 38.0, panel_top + 6.0, 28.0, 24.0).unwrap()
-    push_quad(
-      workspace_refresh_rect,
-      if pt_in(workspace_refresh_rect, hp0) { theme.border } else { theme.msg_user_bg },
-    )
-    emit_text(
-      @primitives.Rect::new(px + WORKSPACE_W - 31.0, panel_top + 9.0, 20.0, 18.0).unwrap(),
-      "↻",
-      SMALL_SIZE,
-      if pt_in(workspace_refresh_rect, hp0) { theme.header } else { theme.fg },
-    )
-    emit_text(
-      @primitives.Rect::new(px + 12.0, panel_top + 31.0, WORKSPACE_W - 24.0, 16.0).unwrap(),
-      ctx.workspace_path.val,
-      11.0,
-      theme.dim,
-    )
-    emit_text(
-      @primitives.Rect::new(px + 12.0, panel_top + 50.0, WORKSPACE_W - 24.0, 14.0).unwrap(),
-      "点击文件可插入路径",
-      10.0,
-      theme.dim,
-    )
-    let mut wy = panel_top + 70.0
-    for f in ctx.workspace_files.val {
-      if wy + 20.0 > state.height {
-        break
-      }
-      let is_dir = @mooncoder.js_path_exists(f + "\\.")
-      let r = @primitives.Rect::new(px + 8.0, wy, WORKSPACE_W - 16.0, 19.0).unwrap()
-      let hovered = pt_in(r, hp0)
-      if hovered && !is_dir {
-        push_quad(r, theme.msg_user_bg)
-      }
-      emit_text(
-        @primitives.Rect::new(px + 12.0, wy + 2.0, WORKSPACE_W - 24.0, 16.0).unwrap(),
-        (if is_dir { "▸ " } else { "· " }) + f,
-        12.0,
-        if is_dir { theme.header } else if hovered { theme.accent } else { theme.fg },
-      )
-      workspace_file_rects.push((f, r))
-      wy += 20.0
-    }
-    if ctx.workspace_files.val.length() == 0 {
-      emit_text(
-        @primitives.Rect::new(px + 12.0, wy, WORKSPACE_W - 24.0, 16.0).unwrap(),
-        "（空）",
-        12.0,
-        theme.dim,
-      )
-    }
-    let lw = ctx.layout.val
-    ctx.layout.val = {
-      ..lw,
-      workspace_refresh_rect,
-      workspace_pick_rect,
-      workspace_file_rects,
-    }
-  }
-  // ---- Status bar (bottom) ----
-  let status_top = state.height - STATUS_H
-  push_quad(
-    @primitives.Rect::new(0.0, status_top, state.width, STATUS_H).unwrap(),
-    theme.panel,
-  )
-  push_quad(
-    @primitives.Rect::new(0.0, status_top, state.width, 1.0).unwrap(),
-    theme.border,
-  )
-  let status_dot = if state.busy { theme.sys } else { theme.ai }
-  push_quad(
-    @primitives.Rect::new(14.0, status_top + 10.0, 6.0, 6.0).unwrap(),
-    status_dot,
-  )
-  let busy_secs = if state.busy {
-    ((@mooncoder.js_now_ms() - state.busy_started) / 1000.0).to_int().clamp(min=0, max=100000)
-  } else {
-    0
-  }
-  // 状态栏：激活会话生成中 = 计时；后台会话生成中 = 提示「生成中: <名>（可切换）」
-  let bg_gen_idx = desktop_any_generating(state)
-  let bg_gen_name = if bg_gen_idx >= 0 && bg_gen_idx < state.sessions.length() {
-    state.sessions[bg_gen_idx].title
-  } else {
-    ""
-  }
-  let status_label = if state.busy {
-    "生成中 · \{busy_secs}s"
-  } else if bg_gen_idx >= 0 {
-    "生成中: \{bg_gen_name}（可切换）"
-  } else {
-    "就绪"
-  }
-  emit_text(
-    @primitives.Rect::new(26.0, status_top + 5.0, 260.0, 16.0).unwrap(),
-    status_label,
-    11.0,
-    if state.busy || bg_gen_idx >= 0 { theme.sys } else { theme.fg },
-  )
-  let status_detail = "  ·  \{desktop_basename(ctx.workspace_path.val)}  ·  \{ctx.ui.val.model}"
-  emit_text(
-    @primitives.Rect::new(26.0 + desktop_text_width(status_label, 11.0), status_top + 5.0, 520.0, 16.0).unwrap(),
-    status_detail,
-    11.0,
-    theme.dim,
-  )
-  let status_right = "会话 \{state.sessions.length()}  ·  消息 \{state.msgs.length()}  ·  \{desktop_theme_label(ctx.ui.val.theme)}"
-  let sr_w = desktop_text_width(status_right, 11.0)
-  emit_text(
-    @primitives.Rect::new((state.width - MARGIN - sr_w).clamp(min=MARGIN, max=100000.0), status_top + 5.0, sr_w + 6.0, 16.0).unwrap(),
-    status_right,
-    11.0,
-    theme.dim,
-  )
-  // ---- Model dropdown overlay (on top of everything) ----
-  let mut model_manage_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-  if ctx.dropdown_open.val {
-    let models = ctx.ui.val.models
-    let has_global_key = ctx.ui.val.api_key != "" || ctx.fallback_key != ""
-    let rows = desktop_model_menu_rows(models, ctx.ui.val.model, has_global_key)
-    let panel_w = 330.0
-    let panel_h = desktop_model_menu_height(rows)
-    let panel_y = HEADER_H + 4.0
-    let panel_x = (state.width - MARGIN - panel_w).clamp(min=MARGIN, max=100000.0)
-    push_quad(
-      @primitives.Rect::new(panel_x - 1.0, panel_y - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(),
-      theme.border,
-    )
-    push_quad(
-      @primitives.Rect::new(panel_x, panel_y, panel_w, panel_h).unwrap(),
-      theme.input_box,
-    )
-    let item_rects : Array[(Int, @primitives.Rect)] = []
-    let mut ry = panel_y + 6.0
-    for row in rows {
-      let rh = if row.kind == 0 { 24.0 } else { 30.0 }
-      let item = @primitives.Rect::new(panel_x + 4.0, ry, panel_w - 8.0, rh - 2.0).unwrap()
-      let iw = item.size().width()
-      if row.kind == 0 {
-        push_quad(
-          @primitives.Rect::new(item.left() + 8.0, ry + 10.0, 5.0, 5.0).unwrap(),
-          theme.border,
-        )
-        emit_text(
-          @primitives.Rect::new(item.left() + 19.0, ry + 4.0, iw - 100.0, 16.0).unwrap(),
-          row.label,
-          10.0,
-          theme.dim,
-        )
-        let cw = desktop_text_width(row.sub, 9.0)
-        emit_text(
-          @primitives.Rect::new(item.left() + iw - cw - 8.0, ry + 4.0, cw + 4.0, 16.0).unwrap(),
-          row.sub,
-          9.0,
-          theme.dim,
-        )
-      } else if row.kind == 1 {
-        let hovered = pt_in(item, hp0)
-        if row.selected {
-          push_quad(item, theme.msg_ai_bg)
-        } else if hovered {
-          push_quad(item, theme.msg_user_bg)
-        }
-        if row.selected {
-          push_quad(
-            @primitives.Rect::new(item.left(), ry, 3.0, rh - 2.0).unwrap(),
-            theme.accent,
-          )
-        }
-        let dot_col = if row.configured {
-          desktop_c(22, 163, 74)
-        } else if row.inherited {
-          theme.sys
-        } else {
-          desktop_c(220, 38, 38)
-        }
-        push_quad(
-          @primitives.Rect::new(item.left() + 10.0, ry + 12.0, 6.0, 6.0).unwrap(),
-          dot_col,
-        )
-        let sub_w = desktop_text_width(row.sub, 9.5)
-        emit_text(
-          @primitives.Rect::new(item.left() + 24.0, ry + 11.0, iw - 34.0 - sub_w, 18.0).unwrap(),
-          row.label,
-          SMALL_SIZE,
-          if row.selected { theme.header } else { theme.fg },
-        )
-        emit_text(
-          @primitives.Rect::new(item.left() + iw - sub_w - 8.0, ry + 8.0, sub_w + 4.0, 14.0).unwrap(),
-          row.sub,
-          9.5,
-          theme.dim,
-        )
-        item_rects.push((row.idx, item))
-      } else {
-        push_quad(
-          @primitives.Rect::new(panel_x + 8.0, ry - 3.0, panel_w - 16.0, 1.0).unwrap(),
-          theme.border,
-        )
-        if pt_in(item, hp0) {
-          push_quad(item, theme.msg_ai_bg)
-        }
-        emit_text(
-          @primitives.Rect::new(item.left() + 10.0, ry + 6.0, iw - 20.0, 18.0).unwrap(),
-          row.label,
-          SMALL_SIZE,
-          if pt_in(item, hp0) { theme.header } else { theme.fg },
-        )
-        model_manage_rect = item
-      }
-      ry = ry + rh
-    }
-    let panel_rect = @primitives.Rect::new(panel_x, panel_y, panel_w, panel_h).unwrap()
-    let l = ctx.layout.val
-    ctx.layout.val = { ..l, dropdown_items: item_rects, panel_rect, model_manage_rect }
-  }
-  // ---- Input-row dropdown panels (topmost) ----
-  if ctx.panel_open.val == 1 {
-    let dirs = ctx.workspace_dirs.val
-    let panel_w = 260.0
-    // 最后一行固定是「选择其他目录…」，可跳出当前目录树向上/跨盘选择。
-    let panel_h = (dirs.length() + 1).to_double() * 24.0 + 8.0
-    let panel_x = inp_ws_rect.left()
-    let panel_y = input_top - panel_h - 6.0
-    push_quad(
-      @primitives.Rect::new(panel_x - 1.0, panel_y - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(),
-      theme.border,
-    )
-    push_quad(
-      @primitives.Rect::new(panel_x, panel_y, panel_w, panel_h).unwrap(),
-      theme.input_box,
-    )
-    let items : Array[(Int, @primitives.Rect)] = []
-    for i, d in dirs {
-      let r = @primitives.Rect::new(panel_x + 4.0, panel_y + 4.0 + i.to_double() * 24.0, panel_w - 8.0, 22.0).unwrap()
-      if pt_in(r, hp0) {
-        push_quad(r, theme.msg_ai_bg)
-      }
-      emit_text(
-        @primitives.Rect::new(panel_x + 12.0, panel_y + 7.0 + i.to_double() * 24.0, panel_w - 24.0, 17.0).unwrap(),
-        "▸ " + d,
-        SMALL_SIZE,
-        theme.fg,
-      )
-      items.push((i, r))
-    }
-    // 选择其他目录…（系统目录选择框）
-    let pi = dirs.length()
-    let pr = @primitives.Rect::new(panel_x + 4.0, panel_y + 4.0 + pi.to_double() * 24.0, panel_w - 8.0, 22.0).unwrap()
-    if dirs.length() > 0 {
-      push_quad(
-        @primitives.Rect::new(panel_x + 8.0, pr.top() - 1.0, panel_w - 16.0, 1.0).unwrap(),
-        theme.border,
-      )
-    }
-    if pt_in(pr, hp0) {
-      push_quad(pr, theme.msg_ai_bg)
-    }
-    emit_text(
-      @primitives.Rect::new(panel_x + 12.0, panel_y + 7.0 + pi.to_double() * 24.0, panel_w - 24.0, 17.0).unwrap(),
-      "🗁 选择其他目录…",
-      SMALL_SIZE,
-      if pt_in(pr, hp0) { theme.header } else { theme.accent },
-    )
-    items.push((pi, pr))
-    let l = ctx.layout.val
-    ctx.layout.val = {
-      ..l,
-      ws_panel_items: items,
-      ws_panel_rect: @primitives.Rect::new(panel_x, panel_y, panel_w, panel_h).unwrap(),
-    }
-  }
-  if ctx.panel_open.val == 2 {
-    let models = ctx.ui.val.models
-    let has_global_key = ctx.ui.val.api_key != "" || ctx.fallback_key != ""
-    let rows = desktop_model_menu_rows(models, ctx.ui.val.model, has_global_key)
-    let panel_w = 330.0
-    let panel_h = desktop_model_menu_height(rows)
-    let max_x = (state.width - MARGIN - panel_w).clamp(min=MARGIN, max=100000.0)
-    let panel_x = inp_model_rect.left().clamp(min=MARGIN, max=max_x)
-    let mut panel_y = input_top - panel_h - 6.0
-    if panel_y < toolbar_top + TOOLBAR_H + 6.0 {
-      panel_y = toolbar_top + TOOLBAR_H + 6.0
-    }
-    push_quad(
-      @primitives.Rect::new(panel_x - 1.0, panel_y - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(),
-      theme.border,
-    )
-    push_quad(
-      @primitives.Rect::new(panel_x, panel_y, panel_w, panel_h).unwrap(),
-      theme.input_box,
-    )
-    let items : Array[(Int, @primitives.Rect)] = []
-    let mut ry = panel_y + 6.0
-    for row in rows {
-      let rh = if row.kind == 0 { 24.0 } else { 30.0 }
-      let item = @primitives.Rect::new(panel_x + 4.0, ry, panel_w - 8.0, rh - 2.0).unwrap()
-      let iw = item.size().width()
-      if row.kind == 0 {
-        push_quad(
-          @primitives.Rect::new(item.left() + 8.0, ry + 10.0, 5.0, 5.0).unwrap(),
-          theme.border,
-        )
-        emit_text(
-          @primitives.Rect::new(item.left() + 19.0, ry + 4.0, iw - 100.0, 16.0).unwrap(),
-          row.label,
-          10.0,
-          theme.dim,
-        )
-        let cw = desktop_text_width(row.sub, 9.0)
-        emit_text(
-          @primitives.Rect::new(item.left() + iw - cw - 8.0, ry + 4.0, cw + 4.0, 16.0).unwrap(),
-          row.sub,
-          9.0,
-          theme.dim,
-        )
-      } else if row.kind == 1 {
-        let hovered = pt_in(item, hp0)
-        if row.selected {
-          push_quad(item, theme.msg_ai_bg)
-        } else if hovered {
-          push_quad(item, theme.msg_user_bg)
-        }
-        if row.selected {
-          push_quad(
-            @primitives.Rect::new(item.left(), ry, 3.0, rh - 2.0).unwrap(),
-            theme.accent,
-          )
-        }
-        let dot_col = if row.configured {
-          desktop_c(22, 163, 74)
-        } else if row.inherited {
-          theme.sys
-        } else {
-          desktop_c(220, 38, 38)
-        }
-        push_quad(
-          @primitives.Rect::new(item.left() + 10.0, ry + 12.0, 6.0, 6.0).unwrap(),
-          dot_col,
-        )
-        let sub_w = desktop_text_width(row.sub, 9.5)
-        emit_text(
-          @primitives.Rect::new(item.left() + 24.0, ry + 11.0, iw - 34.0 - sub_w, 18.0).unwrap(),
-          row.label,
-          SMALL_SIZE,
-          if row.selected { theme.header } else { theme.fg },
-        )
-        emit_text(
-          @primitives.Rect::new(item.left() + iw - sub_w - 8.0, ry + 8.0, sub_w + 4.0, 14.0).unwrap(),
-          row.sub,
-          9.5,
-          theme.dim,
-        )
-        items.push((row.idx, item))
-      } else {
-        push_quad(
-          @primitives.Rect::new(panel_x + 8.0, ry - 3.0, panel_w - 16.0, 1.0).unwrap(),
-          theme.border,
-        )
-        if pt_in(item, hp0) {
-          push_quad(item, theme.msg_ai_bg)
-        }
-        emit_text(
-          @primitives.Rect::new(item.left() + 10.0, ry + 6.0, iw - 20.0, 18.0).unwrap(),
-          row.label,
-          SMALL_SIZE,
-          if pt_in(item, hp0) { theme.header } else { theme.fg },
-        )
-        model_manage_rect = item
-      }
-      ry = ry + rh
-    }
-    let l = ctx.layout.val
-    ctx.layout.val = {
-      ..l,
-      model_panel_items: items,
-      model_panel_rect: @primitives.Rect::new(panel_x, panel_y, panel_w, panel_h).unwrap(),
-      model_manage_rect,
-    }
-  }
-  // register input-row tool button rects for hit-testing
-  let lf = ctx.layout.val
-  ctx.layout.val = {
-    ..lf,
-    att_rect,
-    inp_ws_rect,
-    inp_model_rect,
-  }
-  // ---- Settings dialog (above all panels, below the confirm dialog) ----
-  if ctx.settings_open.val {
-    let sd = ctx.settings.val
-    // dim backdrop
-    let dim = @primitives.Color::rgba(0, 0, 0, 170).unwrap()
-    let did = next_id
-    next_id += 1UL
-    match
-      @scene.SceneItem::quad(
-        did,
-        viewport,
-        dim,
-        @scene.AffineTransform::identity(),
-        1.0,
-        None,
-      ) {
-      Ok(item) => items.push(item)
-      Err(_) => ()
-    }
-    let panel_w = (state.width - 64.0).clamp(min=640.0, max=760.0)
-    let nav_w = 170.0
-    // --- DSH 风格：左侧分区导航 + 右侧内容区，高度按分区内容自适应 ---
-    let themes0 = desktop_themes()
-    let chip_w0 = 92.0
-    let chip_gap0 = 8.0
-    let cw0 = panel_w - nav_w - 48.0
-    let per_row = ((cw0 + chip_gap0) / (chip_w0 + chip_gap0)).to_int().clamp(min=1, max=10)
-    let theme_rows0 = (themes0.length() + per_row - 1) / per_row
-    let danger_rows0 = (sd.dangerous.length() + 2).clamp(min=1, max=8)
-    let form_open0 = sd.edit_idx >= 0 || sd.form_new
-    let visible_models0 = sd.models.length().clamp(min=1, max=6)
-    let visible_plugins0 = ctx.plugins.val.length().clamp(min=1, max=6)
-    let section_h = match sd.section {
-      0 =>
-        20.0 +
-        theme_rows0.to_double() * 36.0 + 8.0 +
-        (16.0 + 16.0 + 36.0 + 12.0) + // 工作目录
-        (16.0 + 16.0 + 36.0 + 12.0) + // 全局端点
-        (16.0 + 16.0 + 36.0 + 12.0) + // 全局 Key
-        26.0 // 危险操作说明
-      1 =>
-        if form_open0 {
-          // 表单模式：列表让位给完整表单，避免列表 + 表单把底栏顶掉。
-          if sd.form_new {
-            494.0
-          } else {
-            402.0
-          }
-        } else {
-          36.0 + visible_models0.to_double() * 58.0 + 24.0
-        }
-      3 =>
-        30.0 + 42.0 + visible_plugins0.to_double() * 56.0 + 52.0
-      4 => 26.0 + 2.0 * 52.0 + 82.0
-      _ => 20.0 + danger_rows0.to_double() * 36.0 + 60.0
-    }
-    let content_h = 78.0 + section_h + (56.0 + 10.0)
-    let panel_h = content_h.clamp(min=420.0, max=(state.height - 40.0))
-    let px = ((state.width - panel_w) * 0.5).clamp(min=0.0, max=100000.0)
-    let py = ((state.height - panel_h) * 0.5).clamp(min=0.0, max=100000.0)
-    // soft shadow + panel shell
-    push_quad(
-      @primitives.Rect::new(px + 5.0, py + 7.0, panel_w, panel_h).unwrap(),
-      @primitives.Color::rgba(0, 0, 0, 90).unwrap(),
-    )
-    push_quad(
-      @primitives.Rect::new(px - 1.0, py - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(),
-      theme.border,
-    )
-    push_quad(@primitives.Rect::new(px, py, panel_w, panel_h).unwrap(), theme.panel)
-    push_quad(@primitives.Rect::new(px, py, panel_w, 3.0).unwrap(), theme.accent)
-    emit_text(
-      @primitives.Rect::new(px + 26.0, py + 15.0, panel_w - 80.0, 28.0).unwrap(),
-      "设置",
-      20.0,
-      theme.fg,
-    )
-    emit_text(
-      @primitives.Rect::new(px + 27.0, py + 41.0, panel_w - 80.0, 16.0).unwrap(),
-      "自定义模型、API 端点与界面主题 · 保存在 mooncoder-ui.json",
-      11.0,
-      theme.dim,
-    )
-    let close_rect = @primitives.Rect::new(px + panel_w - 48.0, py + 14.0, 30.0, 30.0).unwrap()
-    let close_hover = pt_in(close_rect, hp0)
-    push_quad(close_rect, if close_hover { theme.danger } else { theme.msg_user_bg })
-    emit_text(
-      @primitives.Rect::new(px + panel_w - 39.0, py + 19.0, 22.0, 20.0).unwrap(),
-      "✕",
-      15.0,
-      if close_hover { desktop_c(255, 255, 255) } else { theme.dim },
-    )
-    // 打开配置文件按钮（系统默认编辑器）
-    let openfile_rect = @primitives.Rect::new(px + panel_w - 200.0, py + 14.0, 140.0, 30.0).unwrap()
-    let of_hover = pt_in(openfile_rect, hp0)
-    push_quad(openfile_rect, if of_hover { theme.border } else { theme.msg_user_bg })
-    emit_text(
-      @primitives.Rect::new(openfile_rect.left() + 14.0, py + 20.0, 120.0, 18.0).unwrap(),
-      "打开配置文件",
-      11.0,
-      if of_hover { theme.header } else { theme.fg },
-    )
-    push_quad(
-      @primitives.Rect::new(px + 1.0, py + 62.0, panel_w - 2.0, 1.0).unwrap(),
-      theme.border,
-    )
-    // ---- 左侧分区导航（DSH 风格）----
-    let nav_rects : Array[(Int, @primitives.Rect)] = []
-    let nav_labels : Array[String] = ["通用", "模型", "权限", "插件", "协作"]
-    let mut ny = py + 78.0
-    for ni, label in nav_labels {
-      let nr = @primitives.Rect::new(px + 8.0, ny, nav_w - 24.0, 36.0).unwrap()
-      let active = sd.section == ni
-      let nh = pt_in(nr, hp0)
-      if active {
-        push_quad(nr, theme.accent)
-        emit_text(
-          @primitives.Rect::new(nr.left() + 14.0, ny + 9.0, nav_w - 52.0, 18.0).unwrap(),
-          label,
-          SMALL_SIZE,
-          desktop_c(255, 255, 255),
-        )
-      } else {
-        if nh {
-          push_quad(nr, theme.msg_user_bg)
-        }
-        emit_text(
-          @primitives.Rect::new(nr.left() + 14.0, ny + 9.0, nav_w - 52.0, 18.0).unwrap(),
-          label,
-          SMALL_SIZE,
-          if nh { theme.header } else { theme.fg },
-        )
-      }
-      nav_rects.push((ni, nr))
-      ny += 36.0
-    }
-    push_quad(
-      @primitives.Rect::new(px + nav_w, py + 70.0, 1.0, panel_h - 70.0).unwrap(),
-      theme.border,
-    )
-    let inner_l = px + nav_w + 20.0
-    let inner_w = panel_w - nav_w - 48.0
-    let mut cy = py + 78.0
-    let field_rects : Array[(Int, @primitives.Rect)] = []
-    let theme_rects : Array[(Int, @primitives.Rect)] = []
-    let model_rects : Array[(Int, @primitives.Rect)] = []
-    let model_del_rects : Array[(Int, @primitives.Rect)] = []
-    let card_edit_rects : Array[(Int, @primitives.Rect)] = []
-    // 分区切换时清除上一帧的临时命中区，避免悬停在已隐藏控件上。
-    ctx.layout.val = {
-      ..ctx.layout.val,
-      settings_preset_rects: [],
-      settings_list_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+  // 每帧先重置命中区：谁负责的矩形由谁写（各自 `ctx.layout.val = {.., x}`）。
+    ctx.layout.val = UiLayout::{
+      input_rect: layout.box_rect,
+      input_track_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      input_thumb_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      input_line_rects: [],
+      msg_line_rects: [],
+      send_rect: layout.send_rect,
+      msgs_rect: layout.msgs_rect,
+      track_rect: layout.track_rect,
+      thumb_rect: layout.thumb_rect,
+      scrollable: layout.max_scroll,
+      dropdown_items: [],
+      panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tb_sessions_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tb_workspace_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      sidebar_rect: desktop_rect(
+        0.0,
+        layout.toolbar_top,
+        SIDEBAR_W,
+        state.height - layout.toolbar_top - STATUS_H,
+      ),
+      sidebar_items: [],
+      sidebar_del_rects: [],
+      reasoning_headers: [],
+      tool_headers: [],
+      att_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      inp_ws_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      inp_model_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      ws_panel_items: [],
+      ws_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      model_panel_items: [],
+      model_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      confirm_allow_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      confirm_always_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      confirm_deny_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      exit_stop_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      exit_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      help_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      help_close_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      quick_prompts: [],
+      welcome_actions: [],
+      tb_settings_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      menu_rects: [],
+      sidebar_new_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      sidebar_refresh_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      sidebar_search_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      sidebar_menu_rects: [],
+      sidebar_more_rects: [],
+      sidebar_list_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      sidebar_track_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      sidebar_thumb_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      sidebar_scrollable: 0,
+      sidebar_toggle_rects: [],
+      workspace_refresh_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      workspace_pick_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      workspace_back_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      workspace_root_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      workspace_file_rects: [],
+      queue_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      queue_remove_rects: [],
+      queue_edit_rects: [],
+      queue_send_rects: [],
+      model_manage_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_nav_rects: [],
+      settings_card_edit_rects: [],
       settings_toggle_rects: [],
       settings_plugin_toggle_rects: [],
-      settings_plugin_reload_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-      settings_plugin_open_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-      settings_plugin_sample_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
+      settings_plugin_reload_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_plugin_open_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_plugin_sample_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       settings_mode_toggle_rects: [],
+      settings_exec_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_exec_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_rounds_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_rounds_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_planner_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_planner_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_tool_minus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_tool_plus_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_context_step_rects: [],
+      settings_openfile_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_edit_save_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_edit_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      att_remove_rects: [],
+      delgen_stop_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      delgen_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_preset_rects: [],
+      settings_list_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_body_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_close_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_field_rects: [],
+      settings_theme_rects: [],
+      settings_model_rects: [],
+      settings_model_del_rects: [],
+      settings_add_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_save_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_panel_close_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_tab_rects: [],
+      tasks_search_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_new_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_empty_new_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_item_rects: [],
+      tasks_del_rects: [],
+      tasks_toggle_rects: [],
+      tasks_cancel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_create_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_field_rects: [],
+      tasks_loc_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_ws_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_repeat_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_tz_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      tasks_dd_item_rects: [],
+      tasks_list_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     }
-    let mut add_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-    let mut es_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-    let mut ec_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-    if sd.section == 0 {
-    // --- theme chips ---
-    emit_text(
-      @primitives.Rect::new(inner_l, cy, inner_w, 16.0).unwrap(),
-      "界面主题",
-      12.0,
-      theme.dim,
-    )
-    let themes = desktop_themes()
-    let chip_w = 92.0
-    let chip_h = 28.0
-    let chip_gap = 8.0
-    let per_row = ((inner_w + chip_gap) / (chip_w + chip_gap)).to_int().clamp(min=1, max=10)
-    let mut col = 0
-    let mut row = 0
-    for i, t in themes {
-      let x = inner_l + col.to_double() * (chip_w + chip_gap)
-      let y = cy + 20.0 + row.to_double() * 36.0
-      let r = @primitives.Rect::new(x, y, chip_w, chip_h).unwrap()
-      let selected = t.name == sd.theme
-      let hovered = pt_in(r, hp0)
-      push_quad(
-        r,
-        if selected { theme.accent } else if hovered { theme.border } else { theme.input_box },
-      )
-      if selected {
-        push_quad(
-          @primitives.Rect::new(x + 1.0, y + 1.0, chip_w - 2.0, 2.0).unwrap(),
-          theme.header,
-        )
-      }
-      emit_text(
-        @primitives.Rect::new(x + 12.0, y + 5.0, chip_w - 18.0, 18.0).unwrap(),
-        desktop_theme_label(t.name),
-        SMALL_SIZE,
-        if selected { desktop_c(255, 255, 255) } else if hovered { theme.header } else { theme.fg },
-      )
-      theme_rects.push((i, r))
-      col += 1
-      if col >= per_row {
-        col = 0
-        row += 1
-      }
-    }
-    let theme_rows = (themes.length() + per_row - 1) / per_row
-    cy = cy + 20.0 + theme_rows.to_double() * 36.0 + 8.0
-    // --- API endpoint（标签在上，控件在下，流式不重叠）---
-    emit_text(
-      @primitives.Rect::new(inner_l, cy, inner_w, 16.0).unwrap(),
-      "API 端点",
-      12.0,
-      theme.dim,
-    )
-    emit_text(
-      @primitives.Rect::new(inner_l, cy + 17.0, inner_w, 14.0).unwrap(),
-      "OpenAI 兼容 base_url",
-      10.0,
-      theme.dim,
-    )
-    let base_rect = @primitives.Rect::new(inner_l, cy + 34.0, inner_w, 34.0).unwrap()
-    field_rects.push((0, base_rect))
-    render_input_field(
-      base_rect,
-      sd.base_url,
-      sd.base_url,
-      sd.field_caret,
-      sd.field_anchor,
-      sd.field == 0,
-      "https://api.z.ai/api/coding/paas/v4",
-      SMALL_SIZE,
-    )
-    cy = cy + 34.0 + 36.0 + 12.0
-    // --- API key ---
-    emit_text(
-      @primitives.Rect::new(inner_l, cy, inner_w, 16.0).unwrap(),
-      "API Key",
-      12.0,
-      theme.dim,
-    )
-    emit_text(
-      @primitives.Rect::new(inner_l, cy + 17.0, inner_w, 14.0).unwrap(),
-      "留空将回退到环境变量（全局默认对话使用）",
-      10.0,
-      theme.dim,
-    )
-    let key_rect = @primitives.Rect::new(inner_l, cy + 34.0, inner_w, 34.0).unwrap()
-    field_rects.push((1, key_rect))
-    let key_display = if sd.field == 1 { sd.api_key } else { desktop_mask_key(sd.api_key) }
-    render_input_field(
-      key_rect,
-      key_display,
-      sd.api_key,
-      sd.field_caret,
-      sd.field_anchor,
-      sd.field == 1,
-      "（未设置，将回退到环境变量）",
-      SMALL_SIZE,
-    )
-    cy = cy + 34.0 + 36.0 + 12.0
-    // --- 工作目录（代理工具执行命令与读写文件的位置）---
-    emit_text(
-      @primitives.Rect::new(inner_l, cy, inner_w, 16.0).unwrap(),
-      "工作目录",
-      12.0,
-      theme.dim,
-    )
-    emit_text(
-      @primitives.Rect::new(inner_l, cy + 17.0, inner_w, 14.0).unwrap(),
-      "代理执行命令与读写文件的位置 · Enter 应用",
-      10.0,
-      theme.dim,
-    )
-    let wd_rect = @primitives.Rect::new(inner_l, cy + 34.0, inner_w, 34.0).unwrap()
-    field_rects.push((3, wd_rect))
-    render_input_field(
-      wd_rect,
-      sd.workdir,
-      sd.workdir,
-      sd.field_caret,
-      sd.field_anchor,
-      sd.field == 3,
-      "（当前目录）",
-      SMALL_SIZE,
-    )
-    cy = cy + 34.0 + 36.0 + 12.0
-    // --- 危险操作说明 ---
-    emit_text(
-      @primitives.Rect::new(inner_l, cy, inner_w, 18.0).unwrap(),
-      "危险命令与写入操作默认执行前需确认，可在「权限」分区调整。",
-      10.0,
-      theme.dim,
-    )
-    }
-    if sd.section == 1 {
-    let form_open = sd.edit_idx >= 0 || sd.form_new
-    if form_open {
-      // ---- 添加 / 编辑表单：独立页面，避免与列表、底栏互相遮挡 ----
-      let title = if sd.form_new { "添加提供商" } else { "编辑提供商" }
-      emit_text(
-        @primitives.Rect::new(inner_l, cy, inner_w, 20.0).unwrap(),
-        title,
-        14.0,
-        theme.fg,
-      )
-      cy += 24.0
-      emit_text(
-        @primitives.Rect::new(inner_l, cy, inner_w, 16.0).unwrap(),
-        if sd.form_new {
-          "选择预设后填写模型 ID 与 Key；留空的字段会回落到全局配置。"
-        } else {
-          "修改后会立即更新列表，保存设置后写入 mooncoder-ui.json。"
-        },
-        10.5,
-        theme.dim,
-      )
-      cy += 22.0
-      if sd.form_new {
-        emit_text(
-          @primitives.Rect::new(inner_l, cy, inner_w, 14.0).unwrap(),
-          "快捷填入提供商预设",
-          10.0,
-          theme.dim,
-        )
-        cy += 16.0
-        let presets = desktop_provider_presets()
-        let pchip_w = 92.0
-        let pchip_gap = 8.0
-        let pper_row = ((inner_w + pchip_gap) / (pchip_w + pchip_gap)).to_int().clamp(min=1, max=8)
-        let presets_rects : Array[(Int, @primitives.Rect)] = []
-        let mut pcol = 0
-        let mut prow = 0
-        for pi, preset in presets {
-          let (pname, pbase) = preset
-          let px = inner_l + pcol.to_double() * (pchip_w + pchip_gap)
-          let py = cy + prow.to_double() * 34.0
-          let pr = @primitives.Rect::new(px, py, pchip_w, 28.0).unwrap()
-          let psel = sd.edit_provider == pname
-          let ph = pt_in(pr, hp0)
-          push_quad(
-            pr,
-            if psel { theme.accent } else if ph { theme.border } else { theme.input_box },
-          )
-          emit_text(
-            @primitives.Rect::new(px + 10.0, py + 5.0, pchip_w - 14.0, 18.0).unwrap(),
-            pname,
-            10.5,
-            if psel { desktop_c(255, 255, 255) } else if ph { theme.header } else { theme.fg },
-          )
-          presets_rects.push((pi, pr))
-          pcol += 1
-          if pcol >= pper_row {
-            pcol = 0
-            prow += 1
-          }
-          let _ = pbase
-        }
-        let preset_rows = (presets.length() + pper_row - 1) / pper_row
-        cy += preset_rows.to_double() * 34.0 + 8.0
-        let l0 = ctx.layout.val
-        ctx.layout.val = { ..l0, settings_preset_rects: presets_rects }
-      }
-      // 表单字段：提供商 / 显示名 / 模型 ID / API 地址 / API Key
-      let edit_fields : Array[(Int, String, String)] = [
-        (14, "提供商名称", sd.edit_provider),
-        (10, "显示名（下拉里展示的名字）", sd.edit_name),
-        (11, "模型 ID（请求体里的 model）", sd.edit_model),
-        (12, "API 地址 base_url", sd.edit_base),
-        (13, "API Key（留空 = 免 token 直连，不发送 Authorization）", sd.edit_key),
-      ]
-      for ef in edit_fields {
-        let (fidx, flabel, fval) = ef
-        emit_text(
-          @primitives.Rect::new(inner_l, cy, inner_w, 14.0).unwrap(),
-          flabel,
-          10.0,
-          theme.dim,
-        )
-        let fr = @primitives.Rect::new(inner_l, cy + 17.0, inner_w, 30.0).unwrap()
-        field_rects.push((fidx, fr))
-        let fshow = if fidx == 13 && sd.field != fidx { desktop_mask_key(fval) } else { fval }
-        let placeholder = match fidx {
-          14 => "例如 Z.ai / DeepSeek / 自定义"
-          10 => "例如 智谱-快速版"
-          11 => "例如 glm-5.3-flash"
-          12 => "例如 https://api.z.ai/api/coding/paas/v4"
-          _ => "例如 sk-…"
-        }
-        render_input_field(
-          fr,
-          fshow,
-          fval,
-          sd.field_caret,
-          sd.field_anchor,
-          sd.field == fidx,
-          placeholder,
-          SMALL_SIZE,
-        )
-        cy += 58.0
-      }
-      emit_text(
-        @primitives.Rect::new(inner_l, cy, inner_w, 18.0).unwrap(),
-        "兼容 OpenAI Chat Completions 的端点均可直接使用；Key 只保存在本机配置文件。",
-        10.0,
-        theme.dim,
-      )
-      cy += 22.0
-      let es_w = 128.0
-      let ec_w = 92.0
-      es_rect = @primitives.Rect::new(inner_l + inner_w - es_w, cy, es_w, 34.0).unwrap()
-      ec_rect = @primitives.Rect::new(inner_l + inner_w - es_w - 10.0 - ec_w, cy, ec_w, 34.0).unwrap()
-      push_quad(
-        ec_rect,
-        if pt_in(ec_rect, hp0) { theme.border } else { theme.msg_user_bg },
-      )
-      emit_text(
-        @primitives.Rect::new(ec_rect.left() + 24.0, cy + 8.0, ec_w - 28.0, 18.0).unwrap(),
-        "取消",
-        SMALL_SIZE,
-        theme.fg,
-      )
-      push_quad(
-        es_rect,
-        if pt_in(es_rect, hp0) { theme.header } else { theme.accent },
-      )
-      emit_text(
-        @primitives.Rect::new(es_rect.left() + 22.0, cy + 8.0, es_w - 32.0, 18.0).unwrap(),
-        if sd.form_new { "添加到列表" } else { "保存修改" },
-        SMALL_SIZE,
-        desktop_c(255, 255, 255),
-      )
-      cy += 44.0
-    } else {
-      // ---- 提供商 / 模型卡片列表 ----
-      let configured_count = Ref(0)
-      let inherited_count = Ref(0)
-      for m in sd.models {
-        if desktop_model_field(m, "api_key") != "" {
-          configured_count.val = configured_count.val + 1
-        } else if ctx.ui.val.api_key != "" || ctx.fallback_key != "" {
-          inherited_count.val = inherited_count.val + 1
-        }
-      }
-      emit_text(
-        @primitives.Rect::new(inner_l, cy, inner_w - 140.0, 18.0).unwrap(),
-        "模型与提供商 · \{sd.models.length()} 个模型",
-        12.0,
-        theme.fg,
-      )
-      emit_text(
-        @primitives.Rect::new(inner_l, cy + 19.0, inner_w - 140.0, 16.0).unwrap(),
-        "\{configured_count.val} 个使用独立 Key · \{inherited_count.val} 个跟随全局 Key · 点击卡片切换当前模型",
-        10.0,
-        theme.dim,
-      )
-      let add_w = 116.0
-      add_rect = @primitives.Rect::new(inner_l + inner_w - add_w, cy + 2.0, add_w, 30.0).unwrap()
-      let add_hover = pt_in(add_rect, hp0)
-      push_quad(
-        add_rect,
-        if add_hover { theme.header } else { theme.accent },
-      )
-      emit_text(
-        @primitives.Rect::new(add_rect.left() + 18.0, cy + 9.0, add_w - 24.0, 18.0).unwrap(),
-        "＋ 添加提供商",
-        11.0,
-        desktop_c(255, 255, 255),
-      )
-      cy += 36.0
-      let max_visible = 6
-      let total_models = sd.models.length()
-      let start = sd.list_scroll.clamp(min=0, max=(total_models - 1).clamp(min=0, max=10000))
-      let end = (start + max_visible).clamp(min=0, max=total_models)
-      let list_top = cy
-      for mi in start..<end {
-        let m = sd.models[mi]
-        let m_name = desktop_model_display(m)
-        let m_base = desktop_model_field(m, "base_url")
-        let m_key = desktop_model_field(m, "api_key")
-        let m_model = desktop_model_field(m, "model")
-        let provider = desktop_model_provider(m)
-        let inherited = m_key == "" && (ctx.ui.val.api_key != "" || ctx.fallback_key != "")
-        let status_txt = if m_key != "" { "已配置 Key" } else if inherited { "跟随全局 Key" } else { "未配置 Key" }
-        let status_col = if m_key != "" {
-          desktop_c(22, 163, 74)
-        } else if inherited {
-          theme.sys
-        } else {
-          desktop_c(220, 38, 38)
-        }
-        let r = @primitives.Rect::new(inner_l, cy, inner_w, 54.0).unwrap()
-        let edit_r = @primitives.Rect::new(inner_l + inner_w - 108.0, cy + 15.0, 48.0, 24.0).unwrap()
-        let del_r = @primitives.Rect::new(inner_l + inner_w - 54.0, cy + 15.0, 48.0, 24.0).unwrap()
-        let selected = m_name == sd.model
-        let hovered = pt_in(r, hp0)
-        push_quad(
-          r,
-          if selected { theme.msg_ai_bg } else if hovered { theme.msg_user_bg } else { theme.input_box },
-        )
-        push_quad(
-          @primitives.Rect::new(r.left(), r.top(), 3.0, 54.0).unwrap(),
-          if selected { theme.accent } else { theme.border },
-        )
-        // provider initial tile
-        let tile = @primitives.Rect::new(r.left() + 12.0, cy + 12.0, 30.0, 30.0).unwrap()
-        push_quad(tile, if selected { theme.accent } else { theme.panel })
-        let initial = if provider != "" {
-          @mooncoder.js_substr(provider, 0, 1)
-        } else {
-          "M"
-        }
-        emit_text(
-          @primitives.Rect::new(tile.left() + 9.0, cy + 18.0, 18.0, 18.0).unwrap(),
-          initial,
-          13.0,
-          if selected { desktop_c(255, 255, 255) } else { theme.header },
-        )
-        emit_text(
-          @primitives.Rect::new(r.left() + 52.0, cy + 6.0, 220.0, 14.0).unwrap(),
-          provider,
-          10.0,
-          if selected { theme.header } else { theme.dim },
-        )
-        emit_text(
-          @primitives.Rect::new(r.left() + 52.0, cy + 21.0, inner_w - 280.0, 18.0).unwrap(),
-          m_name,
-          SMALL_SIZE,
-          if selected { theme.header } else { theme.fg },
-        )
-        let sub = if m_model != "" && m_model != m_name {
-          m_model + "  ·  " + (if m_base == "" { "全局端点" } else { m_base })
-        } else if m_base != "" {
-          m_base
-        } else {
-          "使用全局端点"
-        }
-        emit_text(
-          @primitives.Rect::new(r.left() + 52.0, cy + 39.0, inner_w - 280.0, 12.0).unwrap(),
-          sub,
-          9.5,
-          theme.dim,
-        )
-        push_quad(
-          @primitives.Rect::new(r.left() + inner_w - 220.0, cy + 8.0, 6.0, 6.0).unwrap(),
-          status_col,
-        )
-        emit_text(
-          @primitives.Rect::new(r.left() + inner_w - 210.0, cy + 4.0, 100.0, 14.0).unwrap(),
-          status_txt,
-          9.5,
-          status_col,
-        )
-        if selected {
-          emit_text(
-            @primitives.Rect::new(r.left() + inner_w - 220.0, cy + 32.0, 100.0, 14.0).unwrap(),
-            "● 当前使用",
-            9.5,
-            theme.accent,
-          )
-        }
-        let eh = pt_in(edit_r, hp0)
-        push_quad(edit_r, if eh { theme.header } else { theme.border })
-        emit_text(
-          @primitives.Rect::new(edit_r.left() + 8.0, cy + 20.0, 40.0, 16.0).unwrap(),
-          "编辑",
-          11.0,
-          if eh { desktop_c(255, 255, 255) } else { theme.fg },
-        )
-        let dh = pt_in(del_r, hp0)
-        push_quad(del_r, if dh { theme.danger } else { theme.border })
-        emit_text(
-          @primitives.Rect::new(del_r.left() + 8.0, cy + 20.0, 40.0, 16.0).unwrap(),
-          "删除",
-          11.0,
-          if dh { desktop_c(255, 255, 255) } else { theme.danger },
-        )
-        model_rects.push((mi, r))
-        card_edit_rects.push((mi, edit_r))
-        model_del_rects.push((mi, del_r))
-        cy += 58.0
-      }
-      let list_rect = @primitives.Rect::new(inner_l, list_top, inner_w, (cy - list_top).clamp(min=0.0, max=100000.0)).unwrap()
-      if total_models > max_visible {
-        emit_text(
-          @primitives.Rect::new(inner_l, cy + 4.0, inner_w, 18.0).unwrap(),
-          "滚轮查看更多 · \{start + 1}–\{end} / \{total_models}",
-          10.0,
-          theme.dim,
-        )
-        cy += 24.0
-      } else {
-        emit_text(
-          @primitives.Rect::new(inner_l, cy + 4.0, inner_w, 18.0).unwrap(),
-          "提示：编辑里可以改 Key / 端点；删除后不会影响其他条目。",
-          10.0,
-          theme.dim,
-        )
-        cy += 24.0
-      }
-      let l1 = ctx.layout.val
-      ctx.layout.val = { ..l1, settings_list_rect: list_rect }
-    }
-    }
-    // ---- 权限分区（危险工具确认开关）----
-    if sd.section == 2 {
-      emit_text(
-        @primitives.Rect::new(inner_l, cy, inner_w, 16.0).unwrap(),
-        "危险操作确认",
-        12.0,
-        theme.dim,
-      )
-      emit_text(
-        @primitives.Rect::new(inner_l, cy + 17.0, inner_w, 14.0).unwrap(),
-        "开启后，下列工具执行前会弹窗确认（可永久放行单个会话）。",
-        10.0,
-        theme.dim,
-      )
-      cy += 34.0
-      let toggle_tools : Array[String] = ["run_command", "write_file"]
-      let toggle_labels : Array[String] = ["执行命令 (run_command)", "写入文件 (write_file)"]
-      let toggle_rects : Array[(String, @primitives.Rect)] = []
-      for ti, t in toggle_tools {
-        let tr = @primitives.Rect::new(inner_l, cy, inner_w, 36.0).unwrap()
-        let th = pt_in(tr, hp0)
-        let mut on = false
-        for d in sd.dangerous {
-          if d == t {
-            on = true
-          }
-        }
-        if th {
-          push_quad(tr, theme.msg_user_bg)
-        }
-        emit_text(
-          @primitives.Rect::new(inner_l + 10.0, cy + 9.0, inner_w - 120.0, 18.0).unwrap(),
-          toggle_labels[ti],
-          SMALL_SIZE,
-          theme.fg,
-        )
-        // 开关（36x18 圆角矩形模拟）
-        let sw = @primitives.Rect::new(inner_l + inner_w - 56.0, cy + 9.0, 36.0, 18.0).unwrap()
-        push_quad(sw, if on { theme.accent } else { theme.border })
-        push_quad(
-          @primitives.Rect::new(
-            if on { sw.left() + 19.0 } else { sw.left() + 2.0 },
-            cy + 11.0,
-            14.0,
-            14.0,
-          ).unwrap(),
-          desktop_c(255, 255, 255),
-        )
-        emit_text(
-          @primitives.Rect::new(sw.left() - 60.0, cy + 9.0, 56.0, 18.0).unwrap(),
-          if on { "需确认" } else { "免确认" },
-          10.0,
-          if on { theme.sys } else { theme.dim },
-        )
-        toggle_rects.push((t, tr))
-        cy += 36.0
-      }
-      ctx.layout.val = {
-        ..ctx.layout.val,
-        settings_toggle_rects: toggle_rects,
-      }
-    }
-    // ---- 插件分区 ----
-    if sd.section == 3 {
-      let base = desktop_plugin_base(ctx)
-      emit_text(
-        @primitives.Rect::new(inner_l, cy, inner_w, 20.0).unwrap(),
-        "插件",
-        12.0,
-        theme.dim,
-      )
-      emit_text(
-        @primitives.Rect::new(inner_l, cy + 19.0, inner_w, 14.0).unwrap(),
-        "在 \{base}\\plugins 放置 plugin.json 即可接入自定义工具（保存后生效）",
-        10.0,
-        theme.dim,
-      )
-      cy += 42.0
-      let bw = 100.0
-      let reload_r = @primitives.Rect::new(inner_l, cy, bw, 30.0).unwrap()
-      let open_r = @primitives.Rect::new(inner_l + bw + 8.0, cy, bw, 30.0).unwrap()
-      let sample_r = @primitives.Rect::new(inner_l + (bw + 8.0) * 2.0, cy, bw, 30.0).unwrap()
-      for item in [(reload_r, "重新扫描"), (open_r, "打开目录"), (sample_r, "创建示例")] {
-        let (r, label) = item
-        let h = pt_in(r, hp0)
-        push_quad(r, if h { theme.header } else { theme.msg_user_bg })
-        emit_text(
-          @primitives.Rect::new(r.left() + 16.0, cy + 7.0, bw - 20.0, 18.0).unwrap(),
-          label,
-          10.5,
-          if h { desktop_c(255, 255, 255) } else { theme.fg },
-        )
-      }
-      cy += 40.0
-      let plugin_toggle_rects : Array[(Int, @primitives.Rect)] = []
-      let plugins = ctx.plugins.val
-      let plugin_list_top = cy
-      if plugins.length() == 0 {
-        let r = @primitives.Rect::new(inner_l, cy, inner_w, 46.0).unwrap()
-        push_quad(r, theme.input_box)
-        emit_text(
-          @primitives.Rect::new(inner_l + 12.0, cy + 8.0, inner_w - 24.0, 16.0).unwrap(),
-          "尚未发现插件。点「创建示例」生成 plugins\\hello，或参考 plugins\\README.md。",
-          10.5,
-          theme.dim,
-        )
-        emit_text(
-          @primitives.Rect::new(inner_l + 12.0, cy + 26.0, inner_w - 24.0, 14.0).unwrap(),
-          "插件工具会以 plugin_<插件>_<工具> 的名字提供给模型。",
-          9.5,
-          theme.dim,
-        )
-        cy += 56.0
-      } else {
-        let max_visible = 6
-        let total = plugins.length()
-        let start = sd.list_scroll.clamp(min=0, max=(total - 1).clamp(min=0, max=10000))
-        let end = (start + max_visible).clamp(min=0, max=total)
-        for pi in start..<end {
-          let p = plugins[pi]
-          let on = p.enabled() && !@plugin.is_disabled(sd.plugin_disabled, p.name())
-          let r = @primitives.Rect::new(inner_l, cy, inner_w, 52.0).unwrap()
-          let h = pt_in(r, hp0)
-          push_quad(r, if h { theme.msg_user_bg } else { theme.input_box })
-          push_quad(
-            @primitives.Rect::new(r.left(), r.top(), 3.0, 52.0).unwrap(),
-            if on { theme.accent } else { theme.border },
-          )
-          emit_text(
-            @primitives.Rect::new(inner_l + 12.0, cy + 6.0, inner_w - 120.0, 16.0).unwrap(),
-            p.name() + "  v" + p.version(),
-            11.0,
-            if on { theme.fg } else { theme.dim },
-          )
-          let tnames = StringBuilder()
-          let ptools = p.tools()
-          for ti, t in ptools {
-            if ti > 0 {
-              tnames.write_string(", ")
-            }
-            if ti >= 3 {
-              tnames.write_string("…")
-              break
-            }
-            tnames.write_string(t.name())
-          }
-          let sub = if p.description() != "" {
-            p.description() + " · " + ptools.length().to_string() + " 个工具"
-          } else {
-            ptools.length().to_string() + " 个工具 · " + tnames.to_string()
-          }
-          emit_text(
-            @primitives.Rect::new(inner_l + 12.0, cy + 24.0, inner_w - 130.0, 14.0).unwrap(),
-            sub,
-            9.5,
-            theme.dim,
-          )
-          emit_text(
-            @primitives.Rect::new(inner_l + 12.0, cy + 38.0, inner_w - 130.0, 12.0).unwrap(),
-            tnames.to_string(),
-            9.0,
-            theme.dim,
-          )
-          emit_text(
-            @primitives.Rect::new(inner_l + inner_w - 118.0, cy + 18.0, 52.0, 16.0).unwrap(),
-            if on { "已启用" } else { "已禁用" },
-            10.0,
-            if on { theme.sys } else { theme.dim },
-          )
-          let sw = @primitives.Rect::new(inner_l + inner_w - 58.0, cy + 18.0, 36.0, 18.0).unwrap()
-          push_quad(sw, if on { theme.accent } else { theme.border })
-          push_quad(
-            @primitives.Rect::new(
-              if on { sw.left() + 19.0 } else { sw.left() + 2.0 },
-              cy + 20.0,
-              14.0,
-              14.0,
-            ).unwrap(),
-            desktop_c(255, 255, 255),
-          )
-          plugin_toggle_rects.push((pi, r))
-          cy += 56.0
-        }
-        if total > max_visible {
-          emit_text(
-            @primitives.Rect::new(inner_l, cy + 2.0, inner_w, 16.0).unwrap(),
-            "滚轮查看更多 · \{start + 1}–\{end} / \{total}",
-            9.5,
-            theme.dim,
-          )
-          cy += 20.0
-        }
-      }
-      ctx.layout.val = {
-        ..ctx.layout.val,
-        settings_plugin_toggle_rects: plugin_toggle_rects,
-        settings_plugin_reload_rect: reload_r,
-        settings_plugin_open_rect: open_r,
-        settings_plugin_sample_rect: sample_r,
-        settings_list_rect: @primitives.Rect::new(
-          inner_l,
-          plugin_list_top,
-          inner_w,
-          (cy - plugin_list_top).clamp(min=0.0, max=100000.0),
-        ).unwrap(),
-      }
-    }
-    // ---- 协作分区 ----
-    if sd.section == 4 {
-      emit_text(
-        @primitives.Rect::new(inner_l, cy, inner_w, 20.0).unwrap(),
-        "多 Agent 协同",
-        12.0,
-        theme.dim,
-      )
-      emit_text(
-        @primitives.Rect::new(inner_l, cy + 19.0, inner_w, 14.0).unwrap(),
-        "规划 → 执行 → 验证/修复 → 审查；各角色使用独立系统提示，共享目标与阶段输出。",
-        10.0,
-        theme.dim,
-      )
-      cy += 30.0
-      let mode_rects : Array[(String, @primitives.Rect)] = []
-      let modes : Array[(String, String, Bool, String)] = [
-        ("multi_agent", "多 Agent 协同", sd.multi_agent, "输入框提交走完整流水线"),
-        ("auto_verify", "自动测试验证", sd.auto_verify, "运行项目构建/测试，失败回灌修复"),
-      ]
-      for m in modes {
-        let (key, label, on, desc) = m
-        let r = @primitives.Rect::new(inner_l, cy, inner_w, 48.0).unwrap()
-        let h = pt_in(r, hp0)
-        if h {
-          push_quad(r, theme.msg_user_bg)
-        }
-        emit_text(
-          @primitives.Rect::new(inner_l + 8.0, cy + 6.0, inner_w - 100.0, 16.0).unwrap(),
-          label,
-          11.0,
-          theme.fg,
-        )
-        emit_text(
-          @primitives.Rect::new(inner_l + 8.0, cy + 24.0, inner_w - 100.0, 14.0).unwrap(),
-          desc,
-          9.5,
-          theme.dim,
-        )
-        let sw = @primitives.Rect::new(inner_l + inner_w - 56.0, cy + 15.0, 36.0, 18.0).unwrap()
-        push_quad(sw, if on { theme.accent } else { theme.border })
-        push_quad(
-          @primitives.Rect::new(
-            if on { sw.left() + 19.0 } else { sw.left() + 2.0 },
-            cy + 17.0,
-            14.0,
-            14.0,
-          ).unwrap(),
-          desktop_c(255, 255, 255),
-        )
-        mode_rects.push((key, r))
-        cy += 52.0
-      }
-      emit_text(
-        @primitives.Rect::new(inner_l, cy + 4.0, inner_w, 16.0).unwrap(),
-        "提示：/verify 可单独对当前工作目录运行构建与测试；/collab on|off 快速切换协同模式。",
-        9.5,
-        theme.dim,
-      )
-      cy += 26.0
-      ctx.layout.val = {
-        ..ctx.layout.val,
-        settings_mode_toggle_rects: mode_rects,
-      }
-    }
-    // ---- 共享 footer（固定 panel 底部）----
-    let footer_y = py + panel_h - 56.0
-    push_quad(
-      @primitives.Rect::new(px + 1.0, footer_y - 10.0, panel_w - 2.0, 1.0).unwrap(),
-      theme.border,
-    )
-    let notice_text = if sd.notice != "" {
-      sd.notice
-    } else if form_open0 {
-      "Enter 保存表单 · Esc 返回列表 · Ctrl+S 保存并关闭"
-    } else {
-      "Enter 保存设置 · Ctrl+S 保存 · Esc 取消"
-    }
-    emit_text(
-      @primitives.Rect::new(inner_l, footer_y + 10.0, inner_w - 230.0, 18.0).unwrap(),
-      notice_text,
-      11.0,
-      if sd.notice != "" { theme.sys } else { theme.dim },
-    )
-    let save_w = 116.0
-    let cancel_w = 92.0
-    let save_rect = @primitives.Rect::new(px + panel_w - 28.0 - save_w, footer_y + 4.0, save_w, 34.0).unwrap()
-    let cancel_rect = @primitives.Rect::new(px + panel_w - 28.0 - save_w - 10.0 - cancel_w, footer_y + 4.0, cancel_w, 34.0).unwrap()
-    push_quad(
-      cancel_rect,
-      if pt_in(cancel_rect, hp0) { theme.border } else { theme.msg_user_bg },
-    )
-    emit_text(
-      @primitives.Rect::new(cancel_rect.left() + 24.0, footer_y + 11.0, cancel_w - 32.0, 18.0).unwrap(),
-      "取消",
-      SMALL_SIZE,
-      theme.fg,
-    )
-    push_quad(
-      save_rect,
-      if pt_in(save_rect, hp0) { theme.header } else { theme.accent },
-    )
-    emit_text(
-      @primitives.Rect::new(save_rect.left() + 24.0, footer_y + 11.0, save_w - 32.0, 18.0).unwrap(),
-      "保存设置",
-      SMALL_SIZE,
-      desktop_c(255, 255, 255),
-    )
-    let ls = ctx.layout.val
-    ctx.layout.val = {
-      ..ls,
-      settings_panel_rect: @primitives.Rect::new(px, py, panel_w, panel_h).unwrap(),
-      settings_close_rect: close_rect,
-      settings_openfile_rect: openfile_rect,
-      settings_nav_rects: nav_rects,
-      settings_card_edit_rects: card_edit_rects,
-      settings_edit_save_rect: es_rect,
-      settings_edit_cancel_rect: ec_rect,
-      settings_field_rects: field_rects,
-      settings_theme_rects: theme_rects,
-      settings_model_rects: model_rects,
-      settings_model_del_rects: model_del_rects,
-      settings_add_rect: add_rect,
-      settings_save_rect: save_rect,
-      settings_cancel_rect: cancel_rect,
-    }
+  let e = EmitCtx::{
+    ctx,
+    layout,
+    state,
+    theme: state.theme,
+    hp0,
+    viewport: desktop_rect(0.0, 0.0, state.width, state.height),
+    items: [],
+    id: Ref(2UL),
+    clip: Ref(None),
   }
-  // ---- 删除生成中会话确认对话框（模态）----
-  if ctx.delete_gen_pending.val >= 0 {
-    let overlay_c = @primitives.Color::rgba(0, 0, 0, 150).unwrap()
-    let did0 = next_id
-    next_id += 1UL
-    match
-      @scene.SceneItem::quad(
-        did0,
-        viewport,
-        overlay_c,
-        @scene.AffineTransform::identity(),
-        1.0,
-        None,
-      ) {
-      Ok(item) => items.push(item)
-      Err(_) => ()
-    }
-    let panel_w = 420.0
-    let panel_h = 180.0
-    let px = ((state.width - panel_w) * 0.5).clamp(min=0.0, max=100000.0)
-    let py = ((state.height - panel_h) * 0.5).clamp(min=0.0, max=100000.0)
-    push_quad(@primitives.Rect::new(px - 1.0, py - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(), theme.border)
-    push_quad(@primitives.Rect::new(px, py, panel_w, panel_h).unwrap(), theme.bg)
-    emit_text(
-      @primitives.Rect::new(px + 24.0, py + 18.0, panel_w - 48.0, 24.0).unwrap(),
-      "删除确认",
-      17.0,
-      theme.danger,
-    )
-    emit_text(
-      @primitives.Rect::new(px + 24.0, py + 56.0, panel_w - 48.0, LINE_HEIGHT).unwrap(),
-      "会话正在生成，删除将停止该任务。",
-      FONT_SIZE,
-      theme.fg,
-    )
-    emit_text(
-      @primitives.Rect::new(px + 24.0, py + 82.0, panel_w - 48.0, LINE_HEIGHT).unwrap(),
-      "已收到的内容不会保留。",
-      SMALL_SIZE,
-      theme.dim,
-    )
-    let send_white = desktop_c(255, 255, 255)
-    let bw = 160.0
-    let bh = 36.0
-    let by = py + panel_h - bh - 20.0
-    let stop_r = @primitives.Rect::new(px + 32.0, by, bw, bh).unwrap()
-    let cancel_r = @primitives.Rect::new(px + panel_w - bw - 32.0, by, bw, bh).unwrap()
-    push_quad(stop_r, if pt_in(stop_r, hp0) { theme.header } else { theme.danger })
-    emit_text(
-      @primitives.Rect::new(stop_r.left() + 14.0, by + 8.0, bw - 20.0, 20.0).unwrap(),
-      "停止并删除",
-      SMALL_SIZE,
-      send_white,
-    )
-    push_quad(cancel_r, if pt_in(cancel_r, hp0) { theme.accent } else { theme.border })
-    push_quad(
-      @primitives.Rect::new(cancel_r.left() + 1.0, by + 1.0, bw - 2.0, bh - 2.0).unwrap(),
-      theme.bg,
-    )
-    emit_text(
-      @primitives.Rect::new(cancel_r.left() + 34.0, by + 8.0, bw - 40.0, 20.0).unwrap(),
-      "取消",
-      SMALL_SIZE,
-      theme.fg,
-    )
-    let ldg = ctx.layout.val
-    ctx.layout.val = {
-      ..ldg,
-      delgen_stop_rect: stop_r,
-      delgen_cancel_rect: cancel_r,
-    }
-  }
-  // ---- Help modal (设置式弹窗；菜单「帮助」) ----
-  if ctx.help_open.val {
-    let overlay_c = @primitives.Color::rgba(0, 0, 0, 150).unwrap()
-    let id0 = next_id
-    next_id += 1UL
-    match
-      @scene.SceneItem::quad(
-        id0,
-        viewport,
-        overlay_c,
-        @scene.AffineTransform::identity(),
-        1.0,
-        None,
-      ) {
-      Ok(item) => items.push(item)
-      Err(_) => ()
-    }
-    let panel_w = 520.0
-    // 内容自适应高度（与设置对话框同一方式）：逐段累加，不再固定 520
-    let content_h = 64.0 +
-      (26.0 + 6.0 * LINE_HEIGHT + 14.0) +
-      (26.0 + 10.0 * LINE_HEIGHT + 14.0) +
-      (26.0 + 3.0 * LINE_HEIGHT) +
-      (8.0 + 46.0 + 16.0)
-    let panel_h = content_h.clamp(min=400.0, max=(state.height - 40.0))
-    let px = ((state.width - panel_w) * 0.5).clamp(min=0.0, max=100000.0)
-    let py = ((state.height - panel_h) * 0.5).clamp(min=0.0, max=100000.0)
-    push_quad(@primitives.Rect::new(px - 1.0, py - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(), theme.border)
-    push_quad(@primitives.Rect::new(px, py, panel_w, panel_h).unwrap(), theme.bg)
-    emit_text(
-      @primitives.Rect::new(px + 24.0, py + 18.0, panel_w - 48.0, 26.0).unwrap(),
-      "帮助",
-      17.0,
-      theme.header,
-    )
-    push_quad(
-      @primitives.Rect::new(px + 24.0, py + 48.0, panel_w - 48.0, 1.0).unwrap(),
-      theme.border,
-    )
-    let mut hy = py + 64.0
-    // --- 快捷键 ---
-    emit_text(
-      @primitives.Rect::new(px + 24.0, hy, panel_w - 48.0, 20.0).unwrap(),
-      "快捷键",
-      SMALL_SIZE,
-      theme.accent,
-    )
-    hy += 26.0
-    let shortcut_lines : Array[String] = [
-      "Ctrl+,          打开设置",
-      "Ctrl+N          新建会话",
-      "Ctrl+Shift+C    复制回复",
-      "PgUp / PgDn     翻页",
-      "Shift+Enter     换行",
-      "Esc             关闭面板 / 退出",
-    ]
-    for l in shortcut_lines {
-      emit_text(
-        @primitives.Rect::new(px + 36.0, hy, panel_w - 60.0, LINE_HEIGHT).unwrap(),
-        l,
-        SMALL_SIZE,
-        theme.fg,
-      )
-      hy += LINE_HEIGHT
-    }
-    hy += 14.0
-    // --- 斜杠命令 ---
-    emit_text(
-      @primitives.Rect::new(px + 24.0, hy, panel_w - 48.0, 20.0).unwrap(),
-      "斜杠命令",
-      SMALL_SIZE,
-      theme.accent,
-    )
-    hy += 26.0
-    let slash_lines : Array[String] = [
-      "/model <id>     切换模型",
-      "/url <base>     设置 API 端点",
-      "/key <key>      设置 API Key",
-      "/theme <名>     切换配色",
-      "/themes         查看可用配色",
-      "/config         查看当前配置",
-      "/verify         运行构建与测试",
-      "/plugins        查看已接入插件",
-      "/collab on|off  切换多 Agent 协同",
-      "/agents         查看协作角色",
-    ]
-    for l in slash_lines {
-      emit_text(
-        @primitives.Rect::new(px + 36.0, hy, panel_w - 60.0, LINE_HEIGHT).unwrap(),
-        l,
-        SMALL_SIZE,
-        theme.fg,
-      )
-      hy += LINE_HEIGHT
-    }
-    hy += 14.0
-    // --- 关于 ---
-    emit_text(
-      @primitives.Rect::new(px + 24.0, hy, panel_w - 48.0, 20.0).unwrap(),
-      "关于",
-      SMALL_SIZE,
-      theme.accent,
-    )
-    hy += 26.0
-    emit_text(
-      @primitives.Rect::new(px + 36.0, hy, panel_w - 60.0, LINE_HEIGHT).unwrap(),
-      "mooncoder v0.1.0",
-      SMALL_SIZE,
-      theme.fg,
-    )
-    hy += LINE_HEIGHT
-    emit_text(
-      @primitives.Rect::new(px + 36.0, hy, panel_w - 60.0, LINE_HEIGHT).unwrap(),
-      "MoonBit + gpui.mbt (win32-d3d11)",
-      SMALL_SIZE,
-      theme.fg,
-    )
-    hy += LINE_HEIGHT
-    emit_text(
-      @primitives.Rect::new(px + 36.0, hy, panel_w - 60.0, LINE_HEIGHT).unwrap(),
-      "API 端点与凭据可在「设置」中按模型分别配置",
-      SMALL_SIZE,
-      theme.dim,
-    )
-    // --- footer: 关闭按钮（跟随内容，不再固定 panel 底部遮挡文字）---
-    hy += LINE_HEIGHT + 8.0
-    let close_w = 116.0
-    let close_rect = @primitives.Rect::new(px + panel_w - 28.0 - close_w, hy, close_w, 34.0).unwrap()
-    push_quad(
-      @primitives.Rect::new(px + 1.0, hy - 12.0, panel_w - 2.0, 1.0).unwrap(),
-      theme.border,
-    )
-    push_quad(
-      close_rect,
-      if pt_in(close_rect, hp0) { theme.header } else { theme.accent },
-    )
-    emit_text(
-      @primitives.Rect::new(close_rect.left() + 32.0, hy + 7.0, close_w - 40.0, 18.0).unwrap(),
-      "关闭",
-      SMALL_SIZE,
-      desktop_c(255, 255, 255),
-    )
-    let lh = ctx.layout.val
-    ctx.layout.val = {
-      ..lh,
-      help_panel_rect: @primitives.Rect::new(px, py, panel_w, panel_h).unwrap(),
-      help_close_rect: close_rect,
-    }
-  }
-  // ---- 自动化任务弹窗（侧栏菜单「⏱ 自动化任务」）----
-  if ctx.tasks_open.val {
-    let overlay_c = @primitives.Color::rgba(0, 0, 0, 150).unwrap()
-    let id0 = next_id
-    next_id += 1UL
-    match
-      @scene.SceneItem::quad(
-        id0,
-        viewport,
-        overlay_c,
-        @scene.AffineTransform::identity(),
-        1.0,
-        None,
-      ) {
-      Ok(item) => items.push(item)
-      Err(_) => ()
-    }
-    let panel_w = (state.width - 40.0).clamp(min=520.0, max=980.0)
-    let panel_h = (state.height - 40.0).clamp(min=480.0, max=780.0)
-    let px = ((state.width - panel_w) * 0.5).clamp(min=0.0, max=100000.0)
-    let py = ((state.height - panel_h) * 0.5).clamp(min=0.0, max=100000.0)
-    push_quad(@primitives.Rect::new(px - 1.0, py - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(), theme.border)
-    push_quad(@primitives.Rect::new(px, py, panel_w, panel_h).unwrap(), theme.bg)
-    // 表单未展开时列表占满整宽；展开时右列让位（列表收窄）
-    let has_draft = ctx.tasks_draft.val is Some(_)
-    let lw = if has_draft {
-      (panel_w * 0.54).clamp(min=300.0, max=560.0)
-    } else {
-      panel_w
-    }
-    let left_l = px + 24.0
-    let left_w = lw - 48.0
-    let blink_on = ((@mooncoder.js_now_ms() / 500.0) % 2.0) < 1.0
-    // ===== 左列：任务列表 =====
-    emit_text(
-      @primitives.Rect::new(left_l, py + 20.0, 200.0, 26.0).unwrap(),
-      "自动化任务",
-      17.0,
-      theme.header,
-    )
-    let new_rect = @primitives.Rect::new(px + lw - 140.0, py + 16.0, 100.0, 32.0).unwrap()
-    push_quad(new_rect, if pt_in(new_rect, hp0) { theme.fg } else { theme.header })
-    emit_text(
-      @primitives.Rect::new(new_rect.left() + 16.0, py + 23.0, 84.0, 18.0).unwrap(),
-      "＋ 新建",
-      SMALL_SIZE,
-      desktop_c(255, 255, 255),
-    )
-    // 弹窗右上角 ✕：关闭自动化任务窗口
-    let pclose_rect = @primitives.Rect::new(px + lw - 34.0, py + 16.0, 26.0, 26.0).unwrap()
-    emit_text(
-      @primitives.Rect::new(pclose_rect.left() + 6.0, py + 18.0, 16.0, 20.0).unwrap(),
-      "✕",
-      13.0,
-      if pt_in(pclose_rect, hp0) { theme.header } else { theme.dim },
-    )
-    // 状态页签
-    let tab_rects : Array[(Int, @primitives.Rect)] = []
-    let mut tx = left_l
-    let tab_y = py + 60.0
-    for tabi in [0, 1, 2, 3] {
-      let label = desktop_tasks_tab_label(tabi)
-      let tw = desktop_text_width(label, SMALL_SIZE) + 24.0
-      let tr = @primitives.Rect::new(tx, tab_y, tw, 26.0).unwrap()
-      if ctx.tasks_tab.val == tabi {
-        push_quad(tr, theme.msg_user_bg)
-      }
-      emit_text(
-        @primitives.Rect::new(tx + 12.0, tab_y + 5.0, tw - 16.0, 18.0).unwrap(),
-        label,
-        SMALL_SIZE,
-        if ctx.tasks_tab.val == tabi { theme.header } else { theme.dim },
-      )
-      tab_rects.push((tabi, tr))
-      tx += tw + 6.0
-    }
-    // 搜索框
-    let search_r = @primitives.Rect::new(left_l, py + 94.0, left_w, 30.0).unwrap()
-    push_quad(
-      @primitives.Rect::new(search_r.left() - 1.0, search_r.top() - 1.0, search_r.size().width() + 2.0, search_r.size().height() + 2.0).unwrap(),
-      if ctx.tasks_search_focus.val { theme.accent } else { theme.border },
-    )
-    push_quad(search_r, theme.panel)
-    let q = ctx.tasks_query.val
-    emit_text(
-      @primitives.Rect::new(search_r.left() + 10.0, search_r.top() + 7.0, left_w - 20.0, 18.0).unwrap(),
-      if q == "" { "搜索自动化任务" } else { q },
-      SMALL_SIZE,
-      if q == "" { theme.dim } else { theme.fg },
-    )
-    if ctx.tasks_search_focus.val && blink_on {
-      push_quad(
-        @primitives.Rect::new(search_r.left() + 10.0 + desktop_measured_prefix_width(q, desktop_char_count(q), SMALL_SIZE), search_r.top() + 7.0, 1.5, 18.0).unwrap(),
-        theme.fg,
-      )
-    }
-    // 任务列表
-    let list_top = py + 134.0
-    let list_bottom = py + panel_h - 16.0
-    let list_h = (list_bottom - list_top).clamp(min=40.0, max=100000.0)
-    let vis_idx = desktop_tasks_visible(ctx)
-    let item_rects : Array[(Int, @primitives.Rect)] = []
-    let del_rects : Array[(Int, @primitives.Rect)] = []
-    let toggle_rects : Array[(Int, @primitives.Rect)] = []
-    if vis_idx.length() > 0 {
-      let item_h = 78.0
-      let max_scroll = (vis_idx.length() - (list_h / item_h).to_int()).clamp(min=0, max=10000)
-      let start = ctx.tasks_scroll.val.clamp(min=0, max=max_scroll)
-      let mut cy = list_top
-      for k in start..<vis_idx.length() {
-        let ti = vis_idx[k]
-        let t = ctx.tasks.val[ti]
-        if cy + item_h > list_bottom {
-          break
-        }
-        let r = @primitives.Rect::new(left_l, cy, left_w, item_h - 6.0).unwrap()
-        push_quad(@primitives.Rect::new(r.left() - 1.0, r.top() - 1.0, r.size().width() + 2.0, r.size().height() + 2.0).unwrap(), theme.border)
-        push_quad(r, theme.panel)
-        emit_text(
-          @primitives.Rect::new(r.left() + 12.0, cy + 8.0, left_w - 130.0, 18.0).unwrap(),
-          t.name,
-          SMALL_SIZE,
-          theme.header,
-        )
-        let meta = "\{desktop_tasks_repeat_label(t.repeat_idx)} · \{t.date} \{t.time} · \{desktop_tasks_status_label(t.status)}"
-        emit_text(
-          @primitives.Rect::new(r.left() + 12.0, cy + 30.0, left_w - 130.0, 16.0).unwrap(),
-          meta,
-          11.0,
-          theme.dim,
-        )
-        let snippet = if t.content.length() > 46 {
-          @mooncoder.js_substr(t.content, 0, 46) + "…"
-        } else {
-          t.content
-        }
-        emit_text(
-          @primitives.Rect::new(r.left() + 12.0, cy + 48.0, left_w - 130.0, 16.0).unwrap(),
-          snippet,
-          11.0,
-          theme.dim,
-        )
-        let tog_label = if t.status == 0 { "暂停" } else if t.status == 1 { "开启" } else { "已结束" }
-        let tog_r = @primitives.Rect::new(r.left() + r.size().width() - 100.0, cy + 10.0, 44.0, 24.0).unwrap()
-        if t.status != 2 {
-          push_quad(tog_r, if pt_in(tog_r, hp0) { theme.border } else { theme.msg_user_bg })
-          emit_text(
-            @primitives.Rect::new(tog_r.left() + 6.0, cy + 15.0, 34.0, 16.0).unwrap(),
-            tog_label,
-            11.0,
-            theme.fg,
-          )
-          toggle_rects.push((ti, tog_r))
-        } else {
-          emit_text(
-            @primitives.Rect::new(tog_r.left() + 2.0, cy + 15.0, 48.0, 16.0).unwrap(),
-            "已结束",
-            11.0,
-            theme.dim,
-          )
-        }
-        let del_r = @primitives.Rect::new(r.left() + r.size().width() - 44.0, cy + 10.0, 24.0, 24.0).unwrap()
-        emit_text(
-          @primitives.Rect::new(del_r.left() + 6.0, cy + 13.0, 14.0, 18.0).unwrap(),
-          "✕",
-          12.0,
-          if pt_in(del_r, hp0) { theme.danger } else { theme.dim },
-        )
-        del_rects.push((ti, del_r))
-        item_rects.push((ti, r))
-        cy += item_h
-      }
-    } else {
-      let label = if ctx.tasks_tab.val == 0 {
-        "没有已开启的自动化任务"
-      } else {
-        "暂无自动化任务"
-      }
-      emit_text(
-        @primitives.Rect::new(left_l, list_top + list_h * 0.32, left_w, 20.0).unwrap(),
-        label,
-        SMALL_SIZE,
-        theme.dim,
-      )
-      let btn = @primitives.Rect::new(
-        left_l + (left_w - 128.0) * 0.5,
-        list_top + list_h * 0.32 + 34.0,
-        128.0,
-        32.0,
-      ).unwrap()
-      push_quad(@primitives.Rect::new(btn.left() - 1.0, btn.top() - 1.0, 130.0, 34.0).unwrap(), theme.border)
-      push_quad(btn, if pt_in(btn, hp0) { theme.border } else { theme.panel })
-      emit_text(
-        @primitives.Rect::new(btn.left() + 18.0, btn.top() + 7.0, 100.0, 18.0).unwrap(),
-        "新建自动化任务",
-        SMALL_SIZE,
-        theme.fg,
-      )
-      let lh2 = ctx.layout.val
-      ctx.layout.val = { ..lh2, tasks_empty_new_rect: btn }
-    }
-    // ===== 右列：手动创建表单（新建/编辑时才展开）=====
-    if ctx.tasks_draft.val is Some(d) {
-      push_quad(
-        @primitives.Rect::new(px + lw, py + 1.0, 1.0, panel_h - 2.0).unwrap(),
-        theme.border,
-      )
-      let rx = px + lw + 24.0
-      let rw = panel_w - lw - 48.0
-      emit_text(
-        @primitives.Rect::new(rx, py + 18.0, rw - 40.0, 24.0).unwrap(),
-        if d.edit_id >= 0 { "编辑任务" } else { "手动创建" },
-        15.0,
-        theme.header,
-      )
-      let field_rects : Array[(Int, @primitives.Rect)] = []
-      let mut fy = py + 56.0
-      // 名称
-      emit_text(
-        @primitives.Rect::new(rx, fy, rw, 18.0).unwrap(),
-        "自动化任务名称",
-        SMALL_SIZE,
-        theme.header,
-      )
-      fy += 24.0
-      let name_r = @primitives.Rect::new(rx, fy, rw, 34.0).unwrap()
-      push_quad(@primitives.Rect::new(name_r.left() - 1.0, name_r.top() - 1.0, name_r.size().width() + 2.0, name_r.size().height() + 2.0).unwrap(), if d.field == 0 { theme.accent } else { theme.border })
-      push_quad(name_r, theme.panel)
-      // 选区先画（在文字之下，不遮挡文字，同设置窗口）
-      if d.field == 0 {
-        let (a, b) = desktop_tasks_sel_range(d)
-        if a != b {
-          let x1 = name_r.left() + 10.0 + desktop_measured_prefix_width(d.name, a, SMALL_SIZE)
-          let x2 = name_r.left() + 10.0 + desktop_measured_prefix_width(d.name, b, SMALL_SIZE)
-          push_quad(
-            @primitives.Rect::new(x1, name_r.top() + 8.0, (x2 - x1).clamp(min=1.0, max=100000.0), 18.0).unwrap(),
-            theme.selection,
-          )
-        }
-      }
-      let name_show = if d.name == "" { "例如：每日阅读摘要" } else { d.name }
-      emit_text(
-        @primitives.Rect::new(name_r.left() + 10.0, fy + 8.0, rw - 20.0, 18.0).unwrap(),
-        name_show,
-        SMALL_SIZE,
-        if d.name == "" { theme.dim } else { theme.fg },
-      )
-      // 光标画在文字之上
-      if d.field == 0 && blink_on {
-        let (cpx, cpy) = desktop_tasks_caret_xy(d.name, d.field_caret, name_r)
-        push_quad(@primitives.Rect::new(cpx, cpy, 1.5, 18.0).unwrap(), theme.fg)
-      }
-      field_rects.push((0, name_r))
-      fy += 46.0
-      // 内容
-      emit_text(
-        @primitives.Rect::new(rx, fy, rw, 18.0).unwrap(),
-        "自动化任务内容",
-        SMALL_SIZE,
-        theme.header,
-      )
-      fy += 24.0
-      let content_h = 96.0
-      let content_r = @primitives.Rect::new(rx, fy, rw, content_h).unwrap()
-      push_quad(@primitives.Rect::new(content_r.left() - 1.0, content_r.top() - 1.0, content_r.size().width() + 2.0, content_r.size().height() + 2.0).unwrap(), if d.field == 1 { theme.accent } else { theme.border })
-      push_quad(content_r, theme.panel)
-      // 选区先画（在文字之下，不遮挡文字，同设置窗口）
-      if d.field == 1 {
-        let (a, b) = desktop_tasks_sel_range(d)
-        if a != b {
-          let (x1, y1) = desktop_tasks_caret_xy(d.content, a, content_r)
-          let (x2, y2) = desktop_tasks_caret_xy(d.content, b, content_r)
-          if y1 == y2 {
-            push_quad(
-              @primitives.Rect::new(x1, y1, (x2 - x1).clamp(min=1.0, max=100000.0), 18.0).unwrap(),
-              theme.selection,
-            )
-          } else {
-            // 跨行选区：起点行尾 → 中间整行 → 终点行首
-            let row_h = LINE_HEIGHT
-            let y_mid_top = y1 + row_h
-            if y2 > y_mid_top {
-              push_quad(
-                @primitives.Rect::new(content_r.left() + 10.0, y_mid_top, rw - 20.0, y2 - y_mid_top).unwrap(),
-                theme.selection,
-              )
-            }
-            push_quad(
-              @primitives.Rect::new(x1, y1, content_r.left() + rw - 10.0 - x1, 18.0).unwrap(),
-              theme.selection,
-            )
-            push_quad(
-              @primitives.Rect::new(content_r.left() + 10.0, y2, (x2 - content_r.left() - 10.0).clamp(min=1.0, max=100000.0), 18.0).unwrap(),
-              theme.selection,
-            )
-          }
-        }
-      }
-      if d.content == "" {
-        emit_text(
-          @primitives.Rect::new(content_r.left() + 10.0, fy + 10.0, rw - 20.0, 18.0).unwrap(),
-          "说明任务内容和预期结果",
-          SMALL_SIZE,
-          theme.dim,
-        )
-        emit_text(
-          @primitives.Rect::new(content_r.left() + 10.0, fy + 32.0, rw - 20.0, 18.0).unwrap(),
-          "例如：汇总阅读清单中的新文章，并附原文链接",
-          SMALL_SIZE,
-          theme.dim,
-        )
-      } else {
-        let lines = desktop_tasks_lines(d.content)
-        let mut ly = fy + 8.0
-        for ln in lines {
-          if ly > fy + content_h - LINE_HEIGHT {
-            break
-          }
-          emit_text(
-            @primitives.Rect::new(content_r.left() + 10.0, ly, rw - 20.0, LINE_HEIGHT).unwrap(),
-            ln,
-            SMALL_SIZE,
-            theme.fg,
-          )
-          ly += LINE_HEIGHT
-        }
-      }
-      // 光标画在文字之上
-      if d.field == 1 && blink_on {
-        let (cpx, cpy) = desktop_tasks_caret_xy(d.content, d.field_caret, content_r)
-        push_quad(@primitives.Rect::new(cpx, cpy, 1.5, 18.0).unwrap(), theme.fg)
-      }
-      field_rects.push((1, content_r))
-      fy += content_h + 16.0
-      // 执行位置 / 关联工作区卡片
-      let card_r = @primitives.Rect::new(rx, fy, rw, 84.0).unwrap()
-      push_quad(@primitives.Rect::new(card_r.left() - 1.0, card_r.top() - 1.0, card_r.size().width() + 2.0, card_r.size().height() + 2.0).unwrap(), theme.border)
-      push_quad(card_r, theme.panel)
-      let ws_label = if d.ws_idx == 0 {
-        "默认工作区"
-      } else {
-        desktop_basename(ctx.workspace_path.val)
-      }
-      let rows : Array[(String, String, Bool)] = [
-        ("执行位置", desktop_tasks_exec_label(d.exec_idx), true),
-        ("关联工作区", ws_label, true),
-      ]
-      let mut ry = fy + 8.0
-      for row in rows {
-        let (label, value, arrow) = row
-        emit_text(
-          @primitives.Rect::new(rx + 14.0, ry + 12.0, rw * 0.4, 18.0).unwrap(),
-          label,
-          SMALL_SIZE,
-          theme.header,
-        )
-        emit_text(
-          @primitives.Rect::new(rx + rw * 0.4, ry + 12.0, rw * 0.5, 18.0).unwrap(),
-          value,
-          SMALL_SIZE,
-          theme.fg,
-        )
-        if arrow {
-          emit_text(
-            @primitives.Rect::new(rx + rw - 34.0, ry + 12.0, 20.0, 18.0).unwrap(),
-            "▾",
-            11.0,
-            theme.dim,
-          )
-        }
-        ry += 42.0
-      }
-      let loc_r = @primitives.Rect::new(rx, fy, rw, 42.0).unwrap()
-      let ws_r = @primitives.Rect::new(rx, fy + 42.0, rw, 42.0).unwrap()
-      push_quad(@primitives.Rect::new(rx + 1.0, fy + 41.0, rw - 2.0, 1.0).unwrap(), theme.border)
-      fy += 84.0 + 16.0
-      // 运行时间
-      emit_text(
-        @primitives.Rect::new(rx, fy, rw, 18.0).unwrap(),
-        "运行时间",
-        SMALL_SIZE,
-        theme.header,
-      )
-      fy += 24.0
-      let tz_label = desktop_tasks_tz_label(d.tz_idx)
-      let time_rows : Array[(String, String, Int)] = [
-        ("重复", desktop_tasks_repeat_label(d.repeat_idx), -1),
-        ("日期", d.date, 2),
-        ("时间", d.time, 3),
-        ("时区", tz_label, -1),
-      ]
-      let card_h = 4.0 * 42.0
-      let tcard = @primitives.Rect::new(rx, fy, rw, card_h).unwrap()
-      push_quad(@primitives.Rect::new(tcard.left() - 1.0, tcard.top() - 1.0, tcard.size().width() + 2.0, tcard.size().height() + 2.0).unwrap(), theme.border)
-      push_quad(tcard, theme.panel)
-      let repeat_r = @primitives.Rect::new(rx, fy, rw, 42.0).unwrap()
-      let mut tz_rect = @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap()
-      let mut ty = fy
-      for row in time_rows {
-        let (label, value, fidx) = row
-        let row_r = @primitives.Rect::new(rx, ty, rw, 42.0).unwrap()
-        let focused = fidx >= 0 && d.field == fidx
-        let caret_r = @primitives.Rect::new(rx + rw * 0.3 - 10.0, ty, rw, 42.0).unwrap()
-        if focused {
-          push_quad(@primitives.Rect::new(rx + 1.0, ty + 1.0, rw - 2.0, 40.0).unwrap(), theme.selection)
-          // 选区先画（在文字之下，不遮挡文字）
-          let (a, b) = desktop_tasks_sel_range(d)
-          if a != b {
-            let (x1, y1) = desktop_tasks_caret_xy(value, a, caret_r)
-            let (x2, _y2) = desktop_tasks_caret_xy(value, b, caret_r)
-            push_quad(
-              @primitives.Rect::new(x1, y1, (x2 - x1).clamp(min=1.0, max=100000.0), 18.0).unwrap(),
-              theme.selection,
-            )
-          }
-        }
-        emit_text(
-          @primitives.Rect::new(rx + 14.0, ty + 12.0, rw * 0.25, 18.0).unwrap(),
-          label,
-          SMALL_SIZE,
-          theme.header,
-        )
-        emit_text(
-          @primitives.Rect::new(rx + rw * 0.3, ty + 12.0, rw * 0.55, 18.0).unwrap(),
-          value,
-          SMALL_SIZE,
-          if value == "" { theme.dim } else { theme.fg },
-        )
-        if fidx != -1 || label == "重复" || label == "时区" {
-          emit_text(
-            @primitives.Rect::new(rx + rw - 34.0, ty + 12.0, 20.0, 18.0).unwrap(),
-            "▾",
-            11.0,
-            theme.dim,
-          )
-        }
-        if focused && blink_on {
-          let (cpx, cpy) = desktop_tasks_caret_xy(value, d.field_caret, caret_r)
-          push_quad(@primitives.Rect::new(cpx, cpy, 1.5, 18.0).unwrap(), theme.fg)
-        }
-        if fidx >= 0 {
-          field_rects.push((fidx, @primitives.Rect::new(rx + rw * 0.3 - 10.0, ty, rw, 42.0).unwrap()))
-        }
-        if label == "时区" {
-          tz_rect = row_r
-        }
-        if ty > fy {
-          push_quad(@primitives.Rect::new(rx + 1.0, ty - 1.0, rw - 2.0, 1.0).unwrap(), theme.border)
-        }
-        ty += 42.0
-      }
-      let date_r = @primitives.Rect::new(rx, fy + 42.0, rw, 42.0).unwrap()
-      let time_r = @primitives.Rect::new(rx, fy + 84.0, rw, 42.0).unwrap()
-      fy += card_h + 16.0
-      // 校验提示（创建/保存失败原因）
-      if ctx.tasks_notice.val != "" {
-        emit_text(
-          @primitives.Rect::new(rx, fy, rw, 18.0).unwrap(),
-          ctx.tasks_notice.val,
-          SMALL_SIZE,
-          theme.danger,
-        )
-      }
-      // 下拉选项面板（最后绘制保证置顶；点外部由点击处理收起）
-      if ctx.tasks_dd.val >= 0 {
-        let anchor = match ctx.tasks_dd.val {
-          0 => loc_r
-          1 => ws_r
-          2 => repeat_r
-          _ => tz_rect
-        }
-        let sel_idx = match ctx.tasks_dd.val {
-          0 => d.exec_idx
-          1 => d.ws_idx
-          2 => d.repeat_idx
-          _ => d.tz_idx
-        }
-        let options : Array[String] = match ctx.tasks_dd.val {
-          0 => ["新建会话并复用", "新建会话"]
-          1 => ["默认工作区", desktop_basename(ctx.workspace_path.val)]
-          2 => ["仅一次", "每天", "每周"]
-          _ => [
-            "UTC+08:00 · 中国标准时间",
-            "UTC+09:00 · 日本标准时间",
-            "UTC+00:00 · 格林尼治标准时间",
-            "UTC-05:00 · 美国东部时间",
-          ]
-        }
-        let row_h = 34.0
-        let dd_h = options.length().to_double() * row_h
-        let mut dd_y = anchor.bottom() + 2.0
-        if dd_y + dd_h > py + panel_h - 12.0 {
-          dd_y = (anchor.top() - dd_h - 2.0).clamp(min=py + 40.0, max=100000.0)
-        }
-        let dd_r = @primitives.Rect::new(rx, dd_y, rw, dd_h).unwrap()
-        push_quad(@primitives.Rect::new(dd_r.left() - 1.0, dd_r.top() - 1.0, dd_r.size().width() + 2.0, dd_r.size().height() + 2.0).unwrap(), theme.border)
-        push_quad(dd_r, theme.panel)
-        let dd_items : Array[(Int, @primitives.Rect)] = []
-        let mut dy = dd_y
-        for oi in 0..<options.length() {
-          let ir = @primitives.Rect::new(rx + 1.0, dy, rw - 2.0, row_h).unwrap()
-          if oi == sel_idx {
-            push_quad(ir, theme.msg_user_bg)
-          } else if pt_in(ir, hp0) {
-            push_quad(ir, theme.msg_ai_bg)
-          }
-          emit_text(
-            @primitives.Rect::new(rx + 14.0, dy + 8.0, rw - 28.0, 18.0).unwrap(),
-            options[oi],
-            SMALL_SIZE,
-            if oi == sel_idx { theme.header } else { theme.fg },
-          )
-          dd_items.push((oi, ir))
-          dy += row_h
-        }
-        let lh5 = ctx.layout.val
-        ctx.layout.val = {
-          ..lh5,
-          tasks_dd_rect: dd_r,
-          tasks_dd_item_rects: dd_items,
-        }
-      } else {
-        let lh5 = ctx.layout.val
-        ctx.layout.val = {
-          ..lh5,
-          tasks_dd_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-          tasks_dd_item_rects: [],
-        }
-      }
-      // footer：放弃 / 创建
-      let foot_y = py + panel_h - 52.0
-      push_quad(@primitives.Rect::new(rx, foot_y - 10.0, panel_w - lw - 26.0, 1.0).unwrap(), theme.border)
-      let create_r = @primitives.Rect::new(px + panel_w - 24.0 - 96.0, foot_y + 2.0, 96.0, 34.0).unwrap()
-      let cancel_r = @primitives.Rect::new(create_r.left() - 90.0, foot_y + 2.0, 80.0, 34.0).unwrap()
-      emit_text(
-        @primitives.Rect::new(cancel_r.left() + 26.0, foot_y + 9.0, 40.0, 18.0).unwrap(),
-        "放弃",
-        SMALL_SIZE,
-        if pt_in(cancel_r, hp0) { theme.header } else { theme.dim },
-      )
-      push_quad(
-        create_r,
-        if pt_in(create_r, hp0) { theme.header } else { theme.accent },
-      )
-      emit_text(
-        @primitives.Rect::new(create_r.left() + 32.0, foot_y + 9.0, 56.0, 18.0).unwrap(),
-        if d.edit_id >= 0 { "保存" } else { "创建" },
-        SMALL_SIZE,
-        desktop_c(255, 255, 255),
-      )
-      let lh3 = ctx.layout.val
-      ctx.layout.val = {
-        ..lh3,
-        tasks_cancel_rect: cancel_r,
-        tasks_create_rect: create_r,
-        tasks_loc_rect: loc_r,
-        tasks_ws_rect: ws_r,
-        tasks_repeat_rect: repeat_r,
-        tasks_tz_rect: tz_rect,
-        tasks_field_rects: field_rects,
-        tasks_date_rect: date_r,
-        tasks_time_rect: time_r,
-      }
-    } else {
-      let lh3 = ctx.layout.val
-      ctx.layout.val = {
-        ..lh3,
-        tasks_field_rects: [],
-        tasks_loc_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-        tasks_ws_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-        tasks_repeat_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-        tasks_tz_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-        tasks_date_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-        tasks_time_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-        tasks_create_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-        tasks_cancel_rect: @primitives.Rect::new(0.0, 0.0, 0.0, 0.0).unwrap(),
-      }
-    }
-    let lh4 = ctx.layout.val
-    ctx.layout.val = {
-      ..lh4,
-      tasks_panel_rect: @primitives.Rect::new(px, py, panel_w, panel_h).unwrap(),
-      tasks_panel_close_rect: pclose_rect,
-      tasks_tab_rects: tab_rects,
-      tasks_search_rect: search_r,
-      tasks_new_rect: new_rect,
-      tasks_item_rects: item_rects,
-      tasks_del_rects: del_rects,
-      tasks_toggle_rects: toggle_rects,
-      tasks_list_rect: @primitives.Rect::new(left_l, list_top, left_w, list_h).unwrap(),
-    }
-  }
-  // ---- Dangerous-operation confirm overlay (topmost, id = largest) ----
-  match ctx.pending_confirm.val {
-    Some(req) => {
-      // full-screen translucent dim
-      let overlay_c = @primitives.Color::rgba(0, 0, 0, 150).unwrap()
-      let id0 = next_id
-      next_id += 1UL
-      match
-        @scene.SceneItem::quad(
-          id0,
-          viewport,
-          overlay_c,
-          @scene.AffineTransform::identity(),
-          1.0,
-          None,
-        ) {
-        Ok(item) => items.push(item)
-        Err(_) => ()
-      }
-      // central panel
-      let panel_w = 560.0
-      let panel_h = 380.0
-      let px = ((state.width - panel_w) * 0.5).clamp(min=0.0, max=100000.0)
-      let py = ((state.height - panel_h) * 0.5).clamp(min=0.0, max=100000.0)
-      push_quad(@primitives.Rect::new(px - 1.0, py - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(), theme.danger)
-      push_quad(@primitives.Rect::new(px, py, panel_w, panel_h).unwrap(), theme.bg)
-      emit_text(
-        @primitives.Rect::new(px + 18.0, py + 14.0, panel_w - 36.0, 24.0).unwrap(),
-        "⚠ 危险操作确认",
-        17.0,
-        theme.danger,
-      )
-      push_quad(
-        @primitives.Rect::new(px + 18.0, py + 42.0, panel_w - 36.0, 1.0).unwrap(),
-        theme.border,
-      )
-      emit_text(
-        @primitives.Rect::new(px + 18.0, py + 52.0, panel_w - 36.0, 20.0).unwrap(),
-        "工具：\{req.name}",
-        FONT_SIZE,
-        theme.header,
-      )
-      // args, wrapped, at most 10 lines + ellipsis
-      let args_units = ((panel_w - 56.0) / (SMALL_SIZE * 0.62)).to_int().clamp(min=10, max=300)
-      let all_lines = desktop_wrap(req.args, args_units)
-      let shown : Array[String] = []
-      let mut truncated = false
-      for l in all_lines {
-        if shown.length() >= 10 {
-          truncated = true
-          break
-        }
-        shown.push(l)
-      }
-      let mut ay = py + 80.0
-      if shown.length() == 0 {
-        emit_text(
-          @primitives.Rect::new(px + 28.0, ay, panel_w - 56.0, LINE_HEIGHT).unwrap(),
-          "（无参数）",
-          SMALL_SIZE,
-          theme.dim,
-        )
-        ay += LINE_HEIGHT
-      }
-      for l in shown {
-        emit_text(
-          @primitives.Rect::new(px + 28.0, ay, panel_w - 56.0, LINE_HEIGHT).unwrap(),
-          l,
-          SMALL_SIZE,
-          theme.fg,
-        )
-        ay += LINE_HEIGHT
-      }
-      if truncated {
-        emit_text(
-          @primitives.Rect::new(px + 28.0, ay, panel_w - 56.0, LINE_HEIGHT).unwrap(),
-          "…（参数过长，已省略 \{all_lines.length() - shown.length()} 行）",
-          SMALL_SIZE,
-          theme.dim,
-        )
-      }
-      // buttons: 允许（accent 填充+白字） / 总是允许（描边） / 拒绝（红填充+白字）
-      let send_white = desktop_c(255, 255, 255)
-      let bw = 160.0
-      let bh = 34.0
-      let by = py + panel_h - bh - 18.0
-      let gap = SP_3
-      let total_w = bw * 3.0 + gap * 2.0
-      let bx0 = px + (panel_w - total_w) * 0.5
-      let allow_r = @primitives.Rect::new(bx0, by, bw, bh).unwrap()
-      let always_r = @primitives.Rect::new(bx0 + bw + gap, by, bw, bh).unwrap()
-      let deny_r = @primitives.Rect::new(bx0 + (bw + gap) * 2.0, by, bw, bh).unwrap()
-      let hovered_allow = pt_in(allow_r, hp0)
-      let hovered_always = pt_in(always_r, hp0)
-      let hovered_deny = pt_in(deny_r, hp0)
-      // 允许：accent 填充
-      push_quad(allow_r, if hovered_allow { theme.header } else { theme.accent })
-      emit_text(
-        @primitives.Rect::new(bx0 + 8.0, by + 7.0, bw - 16.0, 20.0).unwrap(),
-        "允许",
-        FONT_SIZE,
-        send_white,
-      )
-      // 总是允许：描边（边框 quad + 内部 bg quad）
-      push_quad(always_r, if hovered_always { theme.accent } else { theme.border })
-      push_quad(
-        @primitives.Rect::new(bx0 + bw + gap + 1.0, by + 1.0, bw - 2.0, bh - 2.0).unwrap(),
-        theme.bg,
-      )
-      emit_text(
-        @primitives.Rect::new(bx0 + bw + gap + 8.0, by + 7.0, bw - 16.0, 20.0).unwrap(),
-        "总是允许（本会话）",
-        SMALL_SIZE,
-        if hovered_always { theme.accent } else { theme.fg },
-      )
-      // 拒绝：danger 红填充
-      push_quad(deny_r, if hovered_deny { theme.header } else { theme.danger })
-      emit_text(
-        @primitives.Rect::new(bx0 + (bw + gap) * 2.0 + 8.0, by + 7.0, bw - 16.0, 20.0).unwrap(),
-        "拒绝",
-        FONT_SIZE,
-        send_white,
-      )
-      let lfin = ctx.layout.val
-      ctx.layout.val = {
-        ..lfin,
-        confirm_allow_rect: allow_r,
-        confirm_always_rect: always_r,
-        confirm_deny_rect: deny_r,
-      }
-    }
-    None => ()
-  }
-  // ---- Exit confirmation overlay (busy 时点 ✕；最顶层) ----
-  if ctx.exit_confirm_open.val {
-    let overlay_c = @primitives.Color::rgba(0, 0, 0, 160).unwrap()
-    let id0 = next_id
-    next_id += 1UL
-    match
-      @scene.SceneItem::quad(
-        id0,
-        viewport,
-        overlay_c,
-        @scene.AffineTransform::identity(),
-        1.0,
-        None,
-      ) {
-      Ok(item) => items.push(item)
-      Err(_) => ()
-    }
-    let panel_w = 420.0
-    let panel_h = 180.0
-    let px = ((state.width - panel_w) * 0.5).clamp(min=0.0, max=100000.0)
-    let py = ((state.height - panel_h) * 0.5).clamp(min=0.0, max=100000.0)
-    push_quad(@primitives.Rect::new(px - 1.0, py - 1.0, panel_w + 2.0, panel_h + 2.0).unwrap(), theme.border)
-    push_quad(@primitives.Rect::new(px, py, panel_w, panel_h).unwrap(), theme.bg)
-    emit_text(
-      @primitives.Rect::new(px + 20.0, py + 18.0, panel_w - 40.0, 24.0).unwrap(),
-      "退出确认",
-      17.0,
-      theme.danger,
-    )
-    emit_text(
-      @primitives.Rect::new(px + 20.0, py + 54.0, panel_w - 40.0, LINE_HEIGHT).unwrap(),
-      "任务正在运行，确定退出吗？",
-      FONT_SIZE,
-      theme.fg,
-    )
-    emit_text(
-      @primitives.Rect::new(px + 20.0, py + 80.0, panel_w - 40.0, LINE_HEIGHT).unwrap(),
-      "（停止任务并退出将中断当前流式回复）",
-      SMALL_SIZE,
-      theme.dim,
-    )
-    let send_white = desktop_c(255, 255, 255)
-    let bw = 170.0
-    let bh = 36.0
-    let by = py + panel_h - bh - 20.0
-    let stop_r = @primitives.Rect::new(px + 28.0, by, bw, bh).unwrap()
-    let cancel_r = @primitives.Rect::new(px + panel_w - bw - 28.0, by, bw, bh).unwrap()
-    push_quad(stop_r, if pt_in(stop_r, hp0) { theme.header } else { theme.danger })
-    emit_text(
-      @primitives.Rect::new(px + 36.0, by + 8.0, bw - 16.0, 20.0).unwrap(),
-      "停止任务并退出",
-      SMALL_SIZE,
-      send_white,
-    )
-    push_quad(cancel_r, if pt_in(cancel_r, hp0) { theme.accent } else { theme.border })
-    push_quad(
-      @primitives.Rect::new(px + panel_w - bw - 27.0, by + 1.0, bw - 2.0, bh - 2.0).unwrap(),
-      theme.bg,
-    )
-    emit_text(
-      @primitives.Rect::new(px + panel_w - bw - 20.0, by + 8.0, bw - 16.0, 20.0).unwrap(),
-      "取消",
-      SMALL_SIZE,
-      theme.fg,
-    )
-    let lfin = ctx.layout.val
-    ctx.layout.val = {
-      ..lfin,
-      exit_stop_rect: stop_r,
-      exit_cancel_rect: cancel_r,
-    }
-  }
-  @scene.SceneSnapshot::new(viewport, state.scale, [], [], items).unwrap()
+  // 顺序即 z 序：后面的盖住前面的。
+  emit_background(e)
+  emit_toolbar(e)
+  emit_chat_header(e)
+  emit_welcome(e)
+  emit_compress_notice(e)
+  emit_transcript(e)
+  emit_queue(e)
+  emit_input_box(e)
+  emit_scrollbar(e)
+  emit_input_tools(e)
+  emit_sidebar(e)
+  emit_workspace(e)
+  emit_status_bar(e)
+  emit_model_menu(e)
+  emit_input_menus(e)
+  emit_settings_dialog(e)
+  emit_delete_confirm(e)
+  emit_help_modal(e)
+  emit_tasks_modal(e)
+  emit_danger_confirm(e)
+  emit_exit_confirm(e)
+  e.items
 }
 
 ///|
@@ -6337,37 +3376,52 @@ fn desktop_present(ctx : DesktopCtx) -> Unit {
         @mooncoder.log_append("present OK (items=\{items.length()})")
       }
     Err(e) => {
-      @mooncoder.log_append("present err: \{e.operation()} \{e.code().label()}")
-      // Busy = 上一帧仍在渲染管线中：保留 dirty，下个 poll 重试，不丢帧
-      if e.code().label() == "busy" {
+      let label = e.code().label()
+      // Busy = 上一帧仍在渲染管线中：保留 dirty，下个 poll 重试，不丢帧。
+      // 这类重试可能每帧发生，逐条写日志会把 mooncoder.log 冲成 80% 噪音，
+      // 因此按分钟聚合成一条（首次立即记，之后每 60s 报一次累计次数）。
+      if label == "busy" {
         ctx.dirty.val = true
-      } else if ctx.poll_count.val > 0 {
-        // 每次 present 失败都记录（Bug B：黑色矩形渲染损坏的现场证据）
-        @mooncoder.log_append("present 错误: code=\{e.code().label()} poll=\{ctx.poll_count.val}")
-        // 首次非 busy 失败时导出可疑字符，定位 raster UNSUPPORTED 来源
-        if !ctx.err_dumped.val {
-          ctx.err_dumped.val = true
-          let mut shown = 0
-          for it in desktop_scene(ctx).items() {
-            match it {
-              @scene.TextItem(text~, font_size~, ..) | @scene.TextRunItem(text~, font_size~, ..) => {
-                let sb = StringBuilder()
-                for ch in text {
-                  let code = ch.to_int()
-                  if code >= 0x2000 && code <= 0xFFFF && !(code >= 0x4E00 && code <= 0x9FFF) {
-                    sb.write_string("U+\{code.to_string(radix=16)} ")
+        ctx.present_busy_seen.val = ctx.present_busy_seen.val + 1
+        let now = @mooncoder.js_now_ms()
+        if ctx.present_busy_seen.val == 1 ||
+          now - ctx.present_busy_last_ms.val >= 60_000.0 {
+          @mooncoder.log_append(
+            "present busy: 累计 \{ctx.present_busy_seen.val} 次（渲染管线忙，已合并重试）",
+          )
+          ctx.present_busy_seen.val = 0
+          ctx.present_busy_last_ms.val = now
+        }
+      } else {
+        @mooncoder.log_append("present err: \{e.operation()} \{label}")
+        if ctx.poll_count.val > 0 {
+          // 每次 present 失败都记录（Bug B：黑色矩形渲染损坏的现场证据）
+          @mooncoder.log_append("present 错误: code=\{label} poll=\{ctx.poll_count.val}")
+          // 首次非 busy 失败时导出可疑字符，定位 raster UNSUPPORTED 来源
+          if !ctx.err_dumped.val {
+            ctx.err_dumped.val = true
+            let mut shown = 0
+            for it in desktop_scene(ctx).items() {
+              match it {
+                @scene.TextItem(text~, font_size~, ..) | @scene.TextRunItem(text~, font_size~, ..) => {
+                  let sb = StringBuilder()
+                  for ch in text {
+                    let code = ch.to_int()
+                    if code >= 0x2000 && code <= 0xFFFF && !(code >= 0x4E00 && code <= 0x9FFF) {
+                      sb.write_string("U+\{code.to_string(radix=16)} ")
+                    }
+                  }
+                  let d = sb.to_string()
+                  if d != "" && shown < 30 {
+                    shown += 1
+                    @mooncoder.log_append("errdump f\{font_size}: \{d} | \{@mooncoder.js_substr(text, 0, 50)}")
                   }
                 }
-                let d = sb.to_string()
-                if d != "" && shown < 30 {
-                  shown += 1
-                  @mooncoder.log_append("errdump f\{font_size}: \{d} | \{@mooncoder.js_substr(text, 0, 50)}")
-                }
+                _ => ()
               }
-              _ => ()
             }
+            @mooncoder.log_append("errdump 完成 \{shown} 条")
           }
-          @mooncoder.log_append("errdump 完成 \{shown} 条")
         }
       }
     }
@@ -6384,8 +3438,19 @@ fn desktop_repaint(ctx : DesktopCtx) -> Unit {
   let now = @mooncoder.js_now_ms()
   if now - ctx.last_wake_ms.val >= 12.0 {
     ctx.last_wake_ms.val = now
-    ignore(ctx.host.wake())
+    // 走纯 FFI（与跨线程唤醒同一条路径）：不再每次唤醒构造 Result、也不再
+    // 依赖 Host 实例（审计 P2）。
+    mc_ui_wake()
   }
+}
+
+///|
+/// 唤醒 UI 消息泵（集成事件投递用）。纯 C FFI：不分配、不碰 MoonBit 堆，
+/// 因此也可用于少数真正跨线程的边界（见 docs/threading-model.md）。
+/// 不节流：事件投递本身低频，丢一次唤醒会让消息最多等一个 poll 周期（16ms）；
+/// desktop_repaint 的 12ms 节流是为高频流式回调准备的。
+fn desktop_wake_ui() -> Unit {
+  mc_ui_wake()
 }
 
 ///|
@@ -6398,10 +3463,11 @@ fn desktop_sys_msg(ctx : DesktopCtx, text : String) -> Unit {
 
 ///|
 /// Persist the session list (silent on failure).
+/// 走增量：只把变化追加到 sessions.json.journal，不再每次重写整份会话文件。
 fn desktop_persist_sessions(ctx : DesktopCtx) -> Unit {
   let st = ctx.state.val
   ctx.last_session_save.val = @mooncoder.js_now_ms()
-  desktop_save_sessions(st.sessions, st.active_session)
+  desktop_persist_incremental(st.sessions, st.active_session)
 }
 
 ///|
@@ -6417,7 +3483,8 @@ fn desktop_persist_sessions_throttled(ctx : DesktopCtx) -> Unit {
 /// Toolbar "新建会话": title + keep the current session, open a fresh one.
 fn desktop_new_session(ctx : DesktopCtx) -> Unit {
   let st0 = ctx.state.val
-  if st0.sessions[st0.active_session].agent_name == "" {
+  if st0.sessions[st0.active_session].agent_name == "" &&
+    st0.sessions[st0.active_session].integration == "" {
     st0.sessions[st0.active_session].title = desktop_session_title(st0.msgs)
   }
   st0.sessions.push(desktop_session_new("新会话", 0, "", ctx.workspace_path.val))
@@ -6440,14 +3507,19 @@ fn desktop_new_session(ctx : DesktopCtx) -> Unit {
 
 ///|
 /// Sidebar click: swap the live transcript with the target session snapshot.
-fn desktop_switch_session(ctx : DesktopCtx, idx : Int) -> Unit {
+fn desktop_switch_session(
+  ctx : DesktopCtx,
+  idx : Int,
+  hint~ : Bool = true,
+) -> Unit {
   let st0 = ctx.state.val
   if idx < 0 || idx >= st0.sessions.length() || idx == st0.active_session {
     return
   }
   // 后台生成模型：切走生成中的会话 → 任务继续在后台写回原会话
   let old_gen = desktop_session_generating(st0, st0.active_session)
-  if st0.sessions[st0.active_session].agent_name == "" {
+  if st0.sessions[st0.active_session].agent_name == "" &&
+    st0.sessions[st0.active_session].integration == "" {
     st0.sessions[st0.active_session].title = desktop_session_title(st0.msgs)
   }
   ctx.state.val = {
@@ -6464,7 +3536,7 @@ fn desktop_switch_session(ctx : DesktopCtx, idx : Int) -> Unit {
   ctx.wrap_cache.val.clear()
   // 工作区跟随会话：切到目标会话时恢复它自己的工作目录。
   desktop_apply_session_workdir(ctx, idx)
-  if old_gen && !ctx.desktop_bg_hint_shown.val {
+  if old_gen && hint && !ctx.desktop_bg_hint_shown.val {
     ctx.desktop_bg_hint_shown.val = true
     desktop_sys_msg(ctx, "任务已转入后台继续生成，可随时切回查看。")
   }
@@ -6498,6 +3570,11 @@ fn desktop_delete_session(ctx : DesktopCtx, idx : Int) -> Unit {
         grew = true
       }
     }
+  }
+  // 被删掉的会话不再需要排队消息 / 折叠状态。
+  for did in doomed {
+    desktop_queue_forget(ctx, did)
+    ctx.sidebar_collapsed.val.remove(did)
   }
   let active_id = st0.sessions[st0.active_session].id
   let kept : Array[Session] = []
@@ -6557,9 +3634,14 @@ fn desktop_reload_sessions(ctx : DesktopCtx) -> Unit {
 }
 
 ///|
-/// Re-read the working directory listing for the workspace panel.
+/// Re-read the listing for the workspace panel (browse path, read-only).
 fn desktop_refresh_workspace(ctx : DesktopCtx) -> Unit {
-  let listing = @mooncoder.list_dir_public(ctx.workspace_path.val)
+  let mut path = ctx.workspace_browse_path.val
+  if path == "" || path == "." || !@mooncoder.js_is_dir(path) {
+    path = ctx.workspace_path.val
+    ctx.workspace_browse_path.val = path
+  }
+  let listing = @mooncoder.list_dir_public(path)
   let files : Array[String] = []
   for line in desktop_split_lines(listing) {
     let t = line.trim().to_owned()
@@ -6568,6 +3650,342 @@ fn desktop_refresh_workspace(ctx : DesktopCtx) -> Unit {
     }
   }
   ctx.workspace_files.val = files
+}
+
+///|
+/// 工作区面板「浏览」到某个目录：只改变面板显示，不碰 tool cwd / 会话 workdir。
+fn desktop_browse_workspace(ctx : DesktopCtx, full : String) -> Unit {
+  let trimmed = full.trim().to_owned()
+  if trimmed == "" {
+    return
+  }
+  if !@mooncoder.js_is_dir(trimmed) {
+    desktop_refresh_workspace(ctx)
+    return
+  }
+  ctx.workspace_browse_path.val = trimmed
+  desktop_refresh_workspace(ctx)
+  ctx.dirty.val = true
+}
+
+///|
+/// 侧栏会话列表的行高（条目 rect 42 + 间距，与 emit_sidebar 保持一致）。
+const SIDEBAR_ROW_H : Double = 48.0
+
+///|
+/// 侧栏会话列表的视口矩形（与 emit_sidebar 用同一套几何）。
+fn desktop_sidebar_list_rect(state : AppState) -> @primitives.Rect {
+  let panel_top = HEADER_H + TOOLBAR_H
+  let top = panel_top + 224.0
+  let bottom = state.height - STATUS_H - 6.0
+  desktop_rect(
+    0.0,
+    top,
+    SIDEBAR_W,
+    (bottom - top).clamp(min=0.0, max=100000.0),
+  )
+}
+
+///|
+/// 会话是否匹配当前搜索词（标题 / 智能体名，大小写不敏感）。
+fn desktop_sidebar_match(s : Session, q : String) -> Bool {
+  q == "" ||
+  desktop_ascii_lower(s.title).contains(q) ||
+  desktop_ascii_lower(s.agent_name).contains(q)
+}
+
+///|
+/// 当前搜索词 / 折叠状态下可见的会话条数（用于计算最大滚动偏移）。
+fn desktop_sidebar_visible_count(
+  state : AppState,
+  collapsed : Map[Int, Bool],
+) -> Int {
+  desktop_sidebar_order(state.sessions, state.sidebar_query, collapsed).length()
+}
+
+///|
+/// 侧栏列表当前可显示的行数。
+fn desktop_sidebar_visible_rows(state : AppState) -> Int {
+  let h = desktop_sidebar_list_rect(state).size().height()
+  (h / SIDEBAR_ROW_H).to_int().clamp(min=1, max=200)
+}
+
+///|
+/// 侧栏列表最大滚动偏移（跳过的条目数）。
+fn desktop_sidebar_max_scroll(
+  state : AppState,
+  collapsed : Map[Int, Bool],
+) -> Int {
+  let n = desktop_sidebar_visible_count(state, collapsed) -
+    desktop_sidebar_visible_rows(state)
+  n.clamp(min=0, max=10000)
+}
+
+///|
+/// 排队消息面板的固定高度（最多显示 QUEUE_MAX_CARDS 张卡片）。
+const QUEUE_HEADER_H : Double = 18.0
+const QUEUE_CARD_H : Double = 30.0
+const QUEUE_MAX_CARDS : Int = 3
+
+fn desktop_queue_height(count : Int) -> Double {
+  if count <= 0 {
+    0.0
+  } else {
+    let shown = count.clamp(min=1, max=QUEUE_MAX_CARDS)
+    QUEUE_HEADER_H + shown.to_double() * QUEUE_CARD_H + 2.0
+  }
+}
+
+///|
+/// 当前激活会话的排队消息（按加入顺序）。
+fn desktop_queue_active(ctx : DesktopCtx) -> Array[String] {
+  let st = ctx.state.val
+  let out : Array[String] = []
+  if st.active_session < 0 || st.active_session >= st.sessions.length() {
+    return out
+  }
+  let sid = st.sessions[st.active_session].id
+  for pair in ctx.session_queue.val {
+    let (qid, text) = pair
+    if qid == sid {
+      out.push(text)
+    }
+  }
+  out
+}
+
+///|
+/// 往某会话的队列尾部追加一条消息。
+fn desktop_queue_add(ctx : DesktopCtx, sid : Int, text : String) -> Unit {
+  let q = ctx.session_queue.val
+  q.push((sid, text))
+  ctx.session_queue.val = q
+}
+
+///|
+/// 插到某会话队列最前面（Ctrl+Enter 插话优先发送）。
+fn desktop_queue_prepend(ctx : DesktopCtx, sid : Int, text : String) -> Unit {
+  let q : Array[(Int, String)] = [(sid, text)]
+  for pair in ctx.session_queue.val {
+    q.push(pair)
+  }
+  ctx.session_queue.val = q
+}
+
+///|
+/// 删除某会话队列中第 index 条（index 为该会话内的序号）。
+fn desktop_queue_remove(ctx : DesktopCtx, sid : Int, index : Int) -> Unit {
+  let q : Array[(Int, String)] = []
+  let mut seen = 0
+  for pair in ctx.session_queue.val {
+    let (qid, _) = pair
+    if qid == sid {
+      if seen == index {
+        seen += 1
+        continue
+      }
+      seen += 1
+    }
+    q.push(pair)
+  }
+  ctx.session_queue.val = q
+}
+
+///|
+/// 取出某会话队列中第 index 条并从队列移除（index 为该会话内的序号）。
+fn desktop_queue_take(ctx : DesktopCtx, sid : Int, index : Int) -> String? {
+  let q : Array[(Int, String)] = []
+  let mut found : String? = None
+  let mut seen = 0
+  for pair in ctx.session_queue.val {
+    let (qid, text) = pair
+    if qid == sid {
+      if seen == index {
+        found = Some(text)
+        seen += 1
+        continue
+      }
+      seen += 1
+    }
+    q.push(pair)
+  }
+  ctx.session_queue.val = q
+  found
+}
+
+///|
+/// 编辑排队消息：把它从队列取出放到输入框（输入框非空时不动，避免吞掉草稿）。
+fn desktop_queue_edit(ctx : DesktopCtx, sid : Int, index : Int) -> Unit {
+  if ctx.state.val.input.trim() != "" {
+    desktop_sys_msg(ctx, "输入框已有内容；请先清空或发送，再编辑排队消息。")
+    return
+  }
+  match desktop_queue_take(ctx, sid, index) {
+    Some(text) => {
+      ctx.state.val = {
+        ..ctx.state.val,
+        input: text,
+        input_caret: text.length(),
+        input_anchor: text.length(),
+        input_view_row: 0,
+        input_view_manual: false,
+        input_manual_caret: 0,
+        input_focused: true,
+      }
+      ctx.dirty.val = true
+      desktop_repaint(ctx)
+    }
+    None => ()
+  }
+}
+
+///|
+/// 立即发送某条排队消息：生成中则请求停止当前生成并把它插到队首（停止后
+/// 由 `desktop_maybe_flush_queue` 先发它）；空闲时直接提交。
+fn desktop_queue_send_now(ctx : DesktopCtx, sid : Int, index : Int) -> Unit {
+  let st = ctx.state.val
+  if st.active_session < 0 || st.active_session >= st.sessions.length() ||
+    st.sessions[st.active_session].id != sid {
+    return
+  }
+  match desktop_queue_take(ctx, sid, index) {
+    Some(text) => {
+      if desktop_active_generating(st) {
+        desktop_queue_prepend(ctx, sid, text)
+        st.sessions[st.active_session].stop_requested = true
+        ctx.state.val = { ..ctx.state.val, busy: true }
+        desktop_sys_msg(ctx, "已请求停止当前生成；停止后立即发送这条排队消息。")
+      } else {
+        let cur = ctx.state.val
+        ctx.state.val = {
+          ..cur,
+          input: text,
+          input_caret: text.length(),
+          input_anchor: text.length(),
+          input_view_row: 0,
+          input_view_manual: false,
+          input_manual_caret: 0,
+        }
+        desktop_submit(ctx)
+        ctx.dirty.val = true
+      }
+      desktop_repaint(ctx)
+    }
+    None => ()
+  }
+}
+
+///|
+/// 清空某会话的全部排队消息。
+fn desktop_queue_clear(ctx : DesktopCtx, sid : Int) -> Unit {
+  let q : Array[(Int, String)] = []
+  for pair in ctx.session_queue.val {
+    let (qid, _) = pair
+    if qid != sid {
+      q.push(pair)
+    }
+  }
+  ctx.session_queue.val = q
+}
+
+///|
+/// 取出某会话队列的第一条（没有则返回 None）。
+fn desktop_queue_take_first(ctx : DesktopCtx, sid : Int) -> String? {
+  let q : Array[(Int, String)] = []
+  let mut found : String? = None
+  for pair in ctx.session_queue.val {
+    let (qid, text) = pair
+    if qid == sid && found is None {
+      found = Some(text)
+    } else {
+      q.push(pair)
+    }
+  }
+  ctx.session_queue.val = q
+  found
+}
+
+///|
+/// 会话被删除后清掉它的队列，避免内存里残留永远不会发送的消息。
+fn desktop_queue_forget(ctx : DesktopCtx, sid : Int) -> Unit {
+  desktop_queue_clear(ctx, sid)
+}
+
+///|
+/// 生成结束后自动发送该会话队列里的下一条消息。
+fn desktop_maybe_flush_queue(ctx : DesktopCtx) -> Unit {
+  let st = ctx.state.val
+  let sid = if st.active_session >= 0 && st.active_session < st.sessions.length() {
+    st.sessions[st.active_session].id
+  } else {
+    -1
+  }
+  let gen = desktop_active_generating(st)
+  // 只给「当前激活会话」发：后台会话的队列等用户切回来再继续。
+  if sid < 0 || gen || desktop_queue_active(ctx).length() == 0 {
+    return
+  }
+  match desktop_queue_take_first(ctx, sid) {
+    Some(text) => {
+      let cur = ctx.state.val
+      ctx.state.val = {
+        ..cur,
+        input: text,
+        input_caret: text.length(),
+        input_anchor: text.length(),
+        input_view_row: 0,
+        input_view_manual: false,
+        input_manual_caret: 0,
+      }
+      desktop_submit(ctx)
+      ctx.dirty.val = true
+    }
+    None => ()
+  }
+}
+
+///|
+/// 目录的上级路径；盘符根 / 相对路径 / 无法解析时返回 ""（不显示「上级」）。
+fn desktop_parent_dir(path : String) -> String {
+  let p = path.trim().to_owned()
+  if p == "" || p == "." {
+    return ""
+  }
+  let mut end = p.length()
+  while end > 0 {
+    let ch = p[end - 1]
+    if ch == '\\' || ch == '/' {
+      end -= 1
+    } else {
+      break
+    }
+  }
+  if end <= 0 {
+    return ""
+  }
+  let trimmed = p[:end].to_owned()
+  // 盘符根（C: / C:\）没有上级。
+  if trimmed.length() <= 2 && trimmed.length() >= 1 &&
+    trimmed[trimmed.length() - 1] == ':' {
+    return ""
+  }
+  let mut i = end
+  while i > 0 {
+    let ch = trimmed[i - 1]
+    if ch == '\\' || ch == '/' {
+      let parent = trimmed[:i - 1].to_owned()
+      // 去掉多余末尾分隔符后仍为盘符根 / 空则视为无上级。
+      if parent == "" {
+        return ""
+      }
+      if parent.length() == 2 && parent[1] == ':' {
+        return ""
+      }
+      return parent
+    }
+    i -= 1
+  }
+  ""
 }
 
 ///|
@@ -6595,7 +4013,11 @@ fn desktop_refresh_ws_dirs(ctx : DesktopCtx) -> Unit {
 ///|
 /// 把工作区切换为任意绝对路径（目录选择框 / 子目录跳转共用）。
 /// 工作区跟随会话：写入当前会话的 workdir 并持久化。
-fn desktop_set_workspace(ctx : DesktopCtx, full : String) -> Unit {
+fn desktop_set_workspace(
+  ctx : DesktopCtx,
+  full : String,
+  quiet~ : Bool = false,
+) -> Unit {
   let trimmed = full.trim().to_owned()
   if trimmed == "" {
     return
@@ -6610,6 +4032,8 @@ fn desktop_set_workspace(ctx : DesktopCtx, full : String) -> Unit {
   }
   @mooncoder.set_tool_cwd(trimmed)
   ctx.workspace_path.val = trimmed
+  // 显式切换工作区时，浏览路径回到新的根目录。
+  ctx.workspace_browse_path.val = trimmed
   ctx.ui.val = { ..ctx.ui.val, workdir: trimmed }
   desktop_save_ui(ctx.exe_dir, ctx.ui.val)
   let st = ctx.state.val
@@ -6621,7 +4045,9 @@ fn desktop_set_workspace(ctx : DesktopCtx, full : String) -> Unit {
   desktop_refresh_workspace(ctx)
   desktop_refresh_ws_dirs(ctx)
   desktop_persist_sessions(ctx)
-  desktop_sys_msg(ctx, "工作区已切换为 \{trimmed}")
+  if !quiet {
+    desktop_sys_msg(ctx, "工作区已切换为 \{trimmed}")
+  }
 }
 
 ///|
@@ -6702,7 +4128,7 @@ fn desktop_att_name(path : String) -> String {
     i += 1
   }
   if cut >= 0 && cut + 1 < path.length() {
-    path.substring(start=cut + 1, end=path.length())
+path[cut + 1:path.length()].to_owned()
   } else {
     path
   }
@@ -6878,6 +4304,34 @@ fn desktop_input_cut(ctx : DesktopCtx) -> Bool {
 }
 
 ///|
+/// 用当前设置构造模型配置（与发送路径同一套规则：JSON 条目自带 base/key/model
+/// 优先，纯 ID 条目回落全局 base_url + 有效 key）。用于模型摘要等辅助请求。
+fn desktop_ui_config(ctx : DesktopCtx) -> @mooncoder.Config? {
+  let mut base = ctx.ui.val.base_url
+  let mut key = desktop_effective_key(ctx)
+  let mut model_id = ctx.ui.val.model
+  for entry in ctx.ui.val.models {
+    if desktop_model_display(entry) == model_id && entry.has_prefix("{") {
+      let b = desktop_model_field(entry, "base_url")
+      let k = desktop_model_field(entry, "api_key")
+      let m = desktop_model_field(entry, "model")
+      if b != "" {
+        base = b
+      }
+      key = k
+      if m != "" {
+        model_id = m
+      }
+    }
+  }
+  if model_id == "" || base == "" {
+    None
+  } else {
+    Some(@mooncoder.Config::make(key, base, model_id))
+  }
+}
+
+///|
 /// Effective API key: ui json / `/key` override first, env/secrets fallback.
 fn desktop_effective_key(ctx : DesktopCtx) -> String {
   let k = ctx.ui.val.api_key
@@ -6915,8 +4369,8 @@ fn desktop_model_display(entry : String) -> String {
 }
 
 ///|
-/// 从 JSON 对象模型条目取字段；纯 ID 条目返回 ""（回落全局值）。
-fn desktop_model_field(entry : String, field : String) -> String {
+/// 从 JSON 对象模型条目取字段的**原始值**（不解密）；纯 ID 条目返回 ""。
+fn desktop_model_field_raw(entry : String, field : String) -> String {
   let t = entry.trim().to_owned()
   if !t.has_prefix("{") {
     return ""
@@ -6932,6 +4386,33 @@ fn desktop_model_field(entry : String, field : String) -> String {
       }
     _ => ""
   }
+}
+
+///|
+/// 从 JSON 对象模型条目取字段；纯 ID 条目返回 ""（回落全局值）。
+/// `api_key` 落盘时是 DPAPI 密文（审计 P2），这里统一解密——
+/// 调用方（请求构造 / 设置表单 / 集成）拿到的永远是明文。
+fn desktop_model_field(entry : String, field : String) -> String {
+  let v = desktop_model_field_raw(entry, field)
+  if field == "api_key" {
+    @mooncoder.secret_unprotect(v)
+  } else {
+    v
+  }
+}
+
+///|
+/// 写盘前把条目里的 api_key 换成 DPAPI 密文；已封 / 无 key 原样返回。
+fn desktop_model_seal(entry : String) -> String {
+  let raw = desktop_model_field_raw(entry, "api_key")
+  if raw == "" || @mooncoder.secret_is_sealed(raw) {
+    return entry
+  }
+  let enc = @mooncoder.secret_protect(raw)
+  if enc == "" {
+    return entry
+  }
+  desktop_json_set_str(entry, "api_key", enc)
 }
 
 ///|
@@ -7104,40 +4585,46 @@ fn desktop_unique_display(seen : Array[String], name : String) -> String {
 ///|
 /// 把 JSON 模型条目的 name 字段改写为 new_name（缺失则插入到对象头部）。
 fn desktop_json_set_name(entry : String, new_name : String) -> String {
-  let key = "\"name\""
+  desktop_json_set_str(entry, "name", new_name)
+}
+
+///|
+/// 通用版：把条目里 `key_name` 的字符串值替换成 `new_value`（不存在则插到头部）。
+fn desktop_json_set_str(entry : String, key_name : String, new_value : String) -> String {
+  let key = "\"" + key_name + "\""
   let n = entry.length()
   let klen = key.length()
   let mut ki = 1 // 跳过前导 '{'
   let mut found = -1
   while ki + klen <= n && found < 0 {
-    if entry.substring(start=ki, end=ki + klen) == key {
+if entry[ki:ki + klen].to_owned() == key {
       found = ki
     } else {
       ki += 1
     }
   }
-  let quoted = @mooncoder.json_escape(new_name)
+  let quoted = @mooncoder.json_escape(new_value)
   if found < 0 {
-    // 无 name 字段：插入到对象头部
-    return "{\"name\":" + quoted + "," + entry.substring(start=1)
+    // 无该字段：插入到对象头部
+    return "{\"" + key_name + "\":" + quoted + "," +entry[1:].to_owned()
   }
   // 跳过 key 与值之间的空白和冒号，定位值字符串
   let mut j = found + klen
   while j < n {
-    let c = entry.substring(start=j, end=j + 1)
+    let c =entry[j:j + 1].to_owned()
     if c == " " || c == ":" || c == "\t" {
       j += 1
     } else {
       break
     }
   }
-  if j >= n || entry.substring(start=j, end=j + 1) != "\"" {
-    return "{\"name\":" + quoted + "," + entry.substring(start=1)
+  if j >= n ||entry[j:j + 1].to_owned() != "\"" {
+    return "{\"" + key_name + "\":" + quoted + "," +entry[1:].to_owned()
   }
   let q0 = j
   let mut q1 = q0 + 1
   while q1 < n {
-    let c = entry.substring(start=q1, end=q1 + 1)
+    let c =entry[q1:q1 + 1].to_owned()
     if c == "\\" {
       q1 += 2
     } else if c == "\"" {
@@ -7147,9 +4634,9 @@ fn desktop_json_set_name(entry : String, new_name : String) -> String {
     }
   }
   if q1 >= n {
-    return "{\"name\":" + quoted + "," + entry.substring(start=1)
+    return "{\"" + key_name + "\":" + quoted + "," +entry[1:].to_owned()
   }
-  entry.substring(start=0, end=q0) + quoted + entry.substring(start=q1 + 1)
+entry[0:q0].to_owned() + quoted +entry[q1 + 1:].to_owned()
 }
 
 ///|
@@ -7176,20 +4663,11 @@ fn desktop_open_settings(ctx : DesktopCtx) -> Unit {
 }
 
 ///|
-/// Base directory used for plugin discovery (active working directory).
+/// Base directory used for plugin discovery（exe 所在目录，与工作区无关）。
+/// 插件是应用级扩展，不随会话工作区切换；示例/自定义插件统一放在
+/// exe_dir\plugins（打包分发也始终有效）。
 fn desktop_plugin_base(ctx : DesktopCtx) -> String {
-  // 以当前会话的工作区为准（工具 cwd 可能被后台会话临时改回它自己的工作区）。
-  let wd = ctx.workspace_path.val
-  if wd != "" && wd != "." {
-    return wd
-  }
-  // 未显式切换工作目录（或为 "."）时，用进程 cwd（通常即 exe 所在目录 / dist）。
-  let cwd = @mooncoder.js_get_cwd()
-  if cwd != "" {
-    cwd
-  } else {
-    ctx.exe_dir
-  }
+  ctx.exe_dir
 }
 
 /// Rescan plugins from the working directory and the exe directory, then
@@ -7248,11 +4726,66 @@ fn desktop_settings_reload_plugins(ctx : DesktopCtx) -> Unit {
   desktop_repaint(ctx)
 }
 
-/// Open (and create if needed) the plugins directory.
-fn desktop_settings_open_plugin_dir(ctx : DesktopCtx) -> Unit {
+///|
+/// 打开插件目录（exe_dir\plugins；不存在则先创建）。
+fn desktop_open_plugins_dir(ctx : DesktopCtx) -> Unit {
   let dir = desktop_plugin_base(ctx) + "\\plugins"
   @mooncoder.ensure_dir(dir)
   @mooncoder.js_shell_open(dir)
+}
+
+///|
+/// 「更多 → 创建你的插件」：新建一个插件开发会话，
+/// 预填插件标准与开发任务模板，直接进入对话迭代。
+fn desktop_create_plugin_session(ctx : DesktopCtx) -> Unit {
+  desktop_new_session(ctx)
+  let dir = desktop_plugin_base(ctx) + "\\plugins"
+  let tpl =
+    "请帮我创建一个 mooncoder 插件。功能需求：（在这里补充你想让插件做什么）\n" +
+    "\n" +
+    "【插件标准】\n" +
+    "目录结构（放在插件目录 " + dir + " 下，自动被发现）：\n" +
+    "plugins/\n" +
+    "  你的插件名/\n" +
+    "    plugin.json\n" +
+    "    你的脚本（.cmd / .py 等）\n" +
+    "\n" +
+    "plugin.json 字段：\n" +
+    "- name：插件唯一名（必填，建议小写字母/数字/连字符）\n" +
+    "- description / version：说明与版本\n" +
+    "- enabled：默认 true；也可写 \"disabled\": true\n" +
+    "- tools：工具数组，每个工具包含：\n" +
+    "  - name：工具名（对外自动加 plugin_<插件名>_ 前缀）\n" +
+    "  - description：给模型看的说明（何时调用、参数含义）\n" +
+    "  - parameters：JSON Schema 对象或字符串（模型参数的结构）\n" +
+    "  - command：要执行的命令，可含 {args_file} 与 {plugin_dir} 占位符；\n" +
+    "    若命令中没有 {args_file}，参数文件路径会自动追加到命令末尾\n" +
+    "\n" +
+    "调用约定：模型生成的参数 JSON 写入临时文件（{args_file} 指向它），\n" +
+    "命令的 stdout/stderr 作为工具结果返回给模型。\n" +
+    "参考示例：plugins\\hello\\plugin.json 与 plugins\\hello\\hello.cmd（可用 /plugins 查看已加载插件）。\n" +
+    "\n" +
+    "【要求】\n" +
+    "1. 先给出插件方案与文件清单（plugin.json + 脚本），确认后写入上述目录；\n" +
+    "2. 写完提示我到 设置→插件→重新扫描 加载，并说明如何调用自测。\n"
+  let n = desktop_char_count(tpl)
+  ctx.state.val = {
+    ..ctx.state.val,
+    input: tpl,
+    input_focused: true,
+    input_caret: n,
+    input_anchor: n,
+    input_view_row: 0,
+    input_view_manual: false,
+    input_manual_caret: n,
+  }
+  desktop_repaint(ctx)
+}
+
+/// Open (and create if needed) the plugins directory.
+fn desktop_settings_open_plugin_dir(ctx : DesktopCtx) -> Unit {
+  desktop_open_plugins_dir(ctx)
+  let dir = desktop_plugin_base(ctx) + "\\plugins"
   let sd = ctx.settings.val
   ctx.settings.val = { ..sd, notice: "插件目录：\{dir}" }
   desktop_repaint(ctx)
@@ -7277,6 +4810,8 @@ fn desktop_open_settings_at(ctx : DesktopCtx, section : Int) -> Unit {
   let sd = desktop_settings_draft(ctx.ui.val)
   ctx.settings.val = { ..sd, section: section }
   ctx.settings_open.val = true
+  // 每次打开都从顶部开始，避免上次滚到一半的位置带过来
+  ctx.settings_scroll.val = 0.0
   ctx.dropdown_open.val = false
   ctx.panel_open.val = 0
   ctx.state.val = { ..ctx.state.val, input_focused: false, sidebar_search_focus: false }
@@ -7308,6 +4843,16 @@ fn desktop_close_help(ctx : DesktopCtx) -> Unit {
   ctx.help_open.val = false
   ctx.state.val = { ..ctx.state.val, input_focused: true }
   desktop_repaint(ctx)
+}
+
+///|
+/// 会话工作区是否「继承全局默认」：空（从未绑定）或等于某个旧的全局默认值。
+///
+/// 为什么要认两个旧默认：切换工作区（工作区面板）会把 ui.json 的默认值改掉，
+/// 而启动恢复又可能被某个会话自带的 workdir 覆盖运行时全局值，两者会短时间
+/// 分叉。只认一个会让另一批「其实在继承默认」的会话保留旧路径（审计 P1-4）。
+fn desktop_wd_inherits_default(wd : String, old_runtime : String, old_persisted : String) -> Bool {
+  wd == "" || wd == old_runtime || (old_persisted != "" && wd == old_persisted)
 }
 
 ///|
@@ -7377,12 +4922,28 @@ fn desktop_close_settings(ctx : DesktopCtx, save : Bool) -> Unit {
     } else {
       wd
     }
+    // 工作区隔断：保存设置时同步写回会话，否则切换会话/重启会被会话的旧
+    // workdir 覆盖（审计 P1-4）。规则：
+    //   · 当前会话总是跟随新设置；
+    //   · 其它「继承默认工作区」的会话（空 / 等于旧运行时工作区 / 等于
+    //     ui.json 里持久化的旧默认）一并更新；
+    //   · 显式绑定过其它工作区的会话保持不动。
+    let old_default = ctx.workspace_path.val
+    let old_persisted = ctx.ui.val.workdir
+    let st_ws = ctx.state.val
+    for i, s in st_ws.sessions {
+      if i == st_ws.active_session ||
+        desktop_wd_inherits_default(s.workdir, old_default, old_persisted) {
+        s.workdir = wd2
+      }
+    }
+    desktop_persist_sessions(ctx)
     @mooncoder.set_tool_cwd(wd2)
     ctx.workspace_path.val = wd2
+    ctx.workspace_browse_path.val = wd2
     desktop_refresh_workspace(ctx)
     desktop_refresh_ws_dirs(ctx)
     ctx.ui.val = {
-      ..ctx.ui.val,
       theme,
       base_url,
       api_key,
@@ -7392,11 +4953,20 @@ fn desktop_close_settings(ctx : DesktopCtx, save : Bool) -> Unit {
       dangerous: desktop_clone_models(sd.dangerous),
       multi_agent: sd.multi_agent,
       auto_verify: sd.auto_verify,
+      executors: sd.executors,
+      max_fix_rounds: sd.max_fix_rounds,
+      planner_tool_rounds: sd.planner_tool_rounds,
+      tool_rounds: sd.tool_rounds,
       plugin_disabled: desktop_clone_models(sd.plugin_disabled),
+      integration_enabled: desktop_clone_bool_map(sd.integration_enabled),
+      integration_mirror: desktop_clone_bool_map(sd.integration_mirror),
+      integration_values: desktop_trim_integration_values(sd, ctx.ui.val),
+      context: desktop_clone_str_map(sd.context),
     }
     ctx.state.val = { ..ctx.state.val, theme: desktop_theme_by_name(theme) }
     desktop_save_ui(ctx.exe_dir, ctx.ui.val)
     desktop_reload_plugins(ctx)
+    desktop_restart_integrations(ctx)
     ctx.settings_open.val = false
     ctx.settings.val = { ..sd, field: -1, notice: "" }
     desktop_sys_msg(
@@ -7586,6 +5156,77 @@ fn desktop_settings_toggle_dangerous(ctx : DesktopCtx, tool : String) -> Unit {
   desktop_repaint(ctx)
 }
 
+///|
+/// 上下文压缩步进器：步长与上下限来自设置表（见 settings_spec.mbt）。
+fn desktop_settings_adjust_context(ctx : DesktopCtx, key : String, delta : Int) -> Unit {
+  let sd = ctx.settings.val
+  if !desktop_ctx_adjust(sd.context, key, delta) {
+    return
+  }
+  ctx.settings.val = { ..sd, notice: "" }
+  ctx.dirty.val = true
+  desktop_update_cursor(ctx)
+}
+
+///|
+/// 会话分区的点击处理（表驱动）。返回是否命中：
+///   Toggle 项：key 精确匹配 → 翻转
+///   Choice 项：key 形如 "<项>:<取值>" → 设为该取值
+fn desktop_settings_click_context(ctx : DesktopCtx, key : String) -> Bool {
+  let sd = ctx.settings.val
+  match desktop_context_spec(key) {
+    Some(spec) =>
+      match spec.kind {
+        Toggle => {
+          let was_on = desktop_ctx_bool(sd.context, spec.key)
+          sd.context.set(spec.key, if was_on { "false" } else { "true" })
+          let idx = if was_on { 1 } else { 0 }
+          let note = if idx < spec.notes.length() {
+            spec.notes[idx]
+          } else {
+            spec.label + (if was_on { "：已关闭（保存后生效）" } else { "：已开启（保存后生效）" })
+          }
+          ctx.settings.val = { ..sd, notice: note }
+          ctx.dirty.val = true
+          return true
+        }
+        _ => ()
+      }
+    None => ()
+  }
+  // 分段控件：不引入 split（StringView 惰性迭代容易踩生命周期），直接比对前缀
+  for spec in desktop_context_specs() {
+    match spec.kind {
+      Choice(options~, ..) => {
+        let prefix = spec.key + ":"
+        if key.has_prefix(prefix) {
+          let want = key[prefix.length():].to_owned()
+          let mut known = false
+          for o in options {
+            if o == want {
+              known = true
+            }
+          }
+          if known {
+            sd.context.set(spec.key, want)
+            let mut note = spec.label + "：" + want
+            for k, o in options {
+              if o == want && k < spec.notes.length() {
+                note = spec.notes[k]
+              }
+            }
+            ctx.settings.val = { ..sd, notice: note }
+            ctx.dirty.val = true
+            return true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
 /// Toggle a collaboration mode switch in the draft (saved with 设置).
 fn desktop_settings_toggle_mode(ctx : DesktopCtx, key : String) -> Unit {
   let sd = ctx.settings.val
@@ -7600,6 +5241,34 @@ fn desktop_settings_toggle_mode(ctx : DesktopCtx, key : String) -> Unit {
       ..sd,
       auto_verify: !sd.auto_verify,
       notice: if sd.auto_verify { "已关闭自动验证" } else { "已开启自动验证（保存后生效）" },
+    }
+  } else if desktop_settings_click_context(ctx, key) {
+    // 会话分区：表驱动的开关 / 分段控件（settings_spec.mbt），命中即返回
+  } else if key.has_prefix("integration_enabled:") {
+    let id = key[20:].to_owned()
+    let was_on = desktop_draft_integration_enabled(sd, id)
+    sd.integration_enabled.set(id, !was_on)
+    let name = @clients.integration_display_name(id)
+    ctx.settings.val = {
+      ..sd,
+      notice: if was_on {
+        "已关闭 \{name}"
+      } else {
+        "已开启 \{name}（保存后连接）"
+      },
+    }
+  } else if key.has_prefix("integration_mirror:") {
+    let id = key[19:].to_owned()
+    let was_on = desktop_draft_integration_mirror(sd, id)
+    sd.integration_mirror.set(id, !was_on)
+    let name = @clients.integration_display_name(id)
+    ctx.settings.val = {
+      ..sd,
+      notice: if was_on {
+        "\{name}会话不再显示到会话列表"
+      } else {
+        "\{name}会话将显示到会话列表（保存后生效）"
+      },
     }
   }
   desktop_repaint(ctx)
@@ -7735,7 +5404,11 @@ fn desktop_settings_field_value(sd : SettingsDraft, fidx : Int) -> String {
     12 => sd.edit_base
     13 => sd.edit_key
     14 => sd.edit_provider
-    _ => ""
+    _ =>
+      match desktop_integration_field_target(fidx) {
+        Some((id, key, _)) => desktop_draft_integration_value(sd, id, key)
+        None => ""
+      }
   }
 }
 
@@ -7756,7 +5429,14 @@ fn desktop_settings_with_field(
     12 => { ..sd, edit_base: value, notice: "" }
     13 => { ..sd, edit_key: value, notice: "" }
     14 => { ..sd, edit_provider: value, notice: "" }
-    _ => sd
+    _ =>
+      match desktop_integration_field_target(fidx) {
+        Some((id, key, _)) => {
+          sd.integration_values.set(id + "/" + key, value)
+          { ..sd, notice: "" }
+        }
+        None => sd
+      }
   }
 }
 
@@ -7983,6 +5663,11 @@ fn desktop_confirm_delete_generating(ctx : DesktopCtx) -> Unit {
       }
     }
   }
+  // 被删掉的会话不再需要排队消息 / 折叠状态。
+  for did in doomed {
+    desktop_queue_forget(ctx, did)
+    ctx.sidebar_collapsed.val.remove(did)
+  }
   let active_id = st0.sessions[st0.active_session].id
   let kept : Array[Session] = []
   for _, s in st0.sessions {
@@ -8049,6 +5734,8 @@ fn desktop_handle_settings_click(
           field: -1,
           notice: "",
         }
+        // 切分区回到顶部：不同分区高度差很大，留着旧偏移会直接滚过头
+        ctx.settings_scroll.val = 0.0
         ctx.dirty.val = true
       }
       desktop_update_cursor(ctx)
@@ -8118,6 +5805,12 @@ fn desktop_handle_settings_click(
     @mooncoder.js_shell_open(desktop_ui_config_path(ctx.exe_dir))
     return
   }
+  // 正文滚动后，滚出可视区的控件不能再接收点击（命中区仍是原坐标）。
+  // 头部、导航、底栏按钮都在上面处理完了，这里只剩正文内容。
+  if !pt_in(l.settings_body_rect, position) {
+    ctx.dirty.val = true
+    return
+  }
   for _, (idx, r) in l.settings_field_rects {
     if pt_in(r, position) {
       let text = desktop_settings_field_value(ctx.settings.val, idx)
@@ -8185,43 +5878,141 @@ fn desktop_handle_settings_click(
       return
     }
   }
-  // 5. 协作分区开关
+  // 5. 协作 / 上下文开关（共用 mode_toggle_rects）
   for _, (key, r) in l.settings_mode_toggle_rects {
     if pt_in(r, position) {
       desktop_settings_toggle_mode(ctx, key)
       return
     }
   }
+  // 5a. 上下文压缩步进器
+  for _, (key, delta, r) in l.settings_context_step_rects {
+    if pt_in(r, position) {
+      desktop_settings_adjust_context(ctx, key, delta)
+      return
+    }
+  }
+  // 5b. 协作步进器：并行执行者数 / 修复轮数
+  if pt_in(l.settings_exec_minus_rect, position) {
+    let sd = ctx.settings.val
+    if sd.executors > 1 {
+      ctx.settings.val = { ..sd, executors: sd.executors - 1, notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
+  if pt_in(l.settings_exec_plus_rect, position) {
+    let sd = ctx.settings.val
+    if sd.executors < 8 {
+      ctx.settings.val = { ..sd, executors: sd.executors + 1, notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
+  if pt_in(l.settings_rounds_minus_rect, position) {
+    let sd = ctx.settings.val
+    if sd.max_fix_rounds > 0 {
+      ctx.settings.val = { ..sd, max_fix_rounds: sd.max_fix_rounds - 1, notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
+  if pt_in(l.settings_rounds_plus_rect, position) {
+    let sd = ctx.settings.val
+    if sd.max_fix_rounds < 5 {
+      ctx.settings.val = { ..sd, max_fix_rounds: sd.max_fix_rounds + 1, notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
+  if pt_in(l.settings_planner_minus_rect, position) {
+    let sd = ctx.settings.val
+    // 0 = 不限制（∞）
+    if sd.planner_tool_rounds > 0 {
+      ctx.settings.val = { ..sd, planner_tool_rounds: sd.planner_tool_rounds - 1, notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
+  if pt_in(l.settings_planner_plus_rect, position) {
+    let sd = ctx.settings.val
+    if sd.planner_tool_rounds < 64 {
+      ctx.settings.val = { ..sd, planner_tool_rounds: sd.planner_tool_rounds + 1, notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
+  if pt_in(l.settings_tool_minus_rect, position) {
+    let sd = ctx.settings.val
+    // 步进 4；0 = 不限制（∞）
+    if sd.tool_rounds > 0 {
+      ctx.settings.val = { ..sd, tool_rounds: (sd.tool_rounds - 4).clamp(min=0, max=200), notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
+  if pt_in(l.settings_tool_plus_rect, position) {
+    let sd = ctx.settings.val
+    if sd.tool_rounds < 200 {
+      ctx.settings.val = { ..sd, tool_rounds: sd.tool_rounds + 4, notice: "" }
+      ctx.dirty.val = true
+    }
+    desktop_update_cursor(ctx)
+    return
+  }
   // Modal: clicks inside/outside the panel are swallowed.
   ctx.dirty.val = true
 }
 
 ///|
-/// Wheel scrolling inside the settings model list.
+/// Wheel scrolling inside the settings dialog：先滚模型 / 插件列表，再滚正文。
 fn desktop_settings_wheel(ctx : DesktopCtx, notches : Int) -> Bool {
   if !ctx.settings_open.val || notches == 0 {
     return false
   }
   let sd = ctx.settings.val
-  if sd.edit_idx >= 0 || sd.form_new {
-    return false
-  }
-  let count = if sd.section == 1 {
-    sd.models.length()
-  } else if sd.section == 3 {
-    ctx.plugins.val.length()
-  } else {
-    return false
-  }
-  let list_rect = ctx.layout.val.settings_list_rect
   let (p, _) = ctx.hover_pos.val
-  if !pt_in(list_rect, p) || count <= 6 {
+  // 1. 列表优先：模型卡片 / 插件列表各自有独立偏移（表单打开时让位给正文）。
+  if sd.edit_idx < 0 && !sd.form_new {
+    let count = if sd.section == 1 {
+      sd.models.length()
+    } else if sd.section == 3 {
+      ctx.plugins.val.length()
+    } else {
+      0
+    }
+    let list_rect = ctx.layout.val.settings_list_rect
+    if count > 6 && pt_in(list_rect, p) {
+      let max_scroll = (count - 6).clamp(min=0, max=10000)
+      let next = (sd.list_scroll - notches).clamp(min=0, max=max_scroll)
+      if next != sd.list_scroll {
+        ctx.settings.val = { ..sd, list_scroll: next }
+        ctx.dirty.val = true
+      }
+      return true
+    }
+  }
+  // 2. 正文整体滚动（指针在正文可视区内）。滚不动的分区也吃掉滚轮，
+  //    否则会漏到外面的对话区，用户看到的是「设置挡住了，对话却在滚」。
+  let body = ctx.layout.val.settings_body_rect
+  if !pt_in(body, p) {
     return false
   }
-  let max_scroll = (count - 6).clamp(min=0, max=10000)
-  let next = (sd.list_scroll - notches).clamp(min=0, max=max_scroll)
-  if next != sd.list_scroll {
-    ctx.settings.val = { ..sd, list_scroll: next }
+  let m = desktop_settings_metrics(ctx)
+  if m.max_scroll <= 0.0 {
+    return true
+  }
+  let next = (ctx.settings_scroll.val - notches.to_double() * SETTINGS_SCROLL_STEP)
+    .clamp(min=0.0, max=m.max_scroll)
+  if next != ctx.settings_scroll.val {
+    ctx.settings_scroll.val = next
     ctx.dirty.val = true
   }
   true
@@ -8268,7 +6059,6 @@ fn desktop_start_verify(ctx : DesktopCtx) -> Unit {
   } else {
     @mooncoder.tool_cwd()
   }
-  @mooncoder.set_tool_cwd(verify_wd)
   let plan = @verify.detect_project(verify_wd)
   if !plan.has_steps() {
     desktop_sys_msg(
@@ -8284,22 +6074,49 @@ fn desktop_start_verify(ctx : DesktopCtx) -> Unit {
     notice: "",
     scroll: 0,
   }
-  ctx.state.val.msgs.push(desktop_msg("ai", "自动验证 · \{plan.kind()}\n"))
-  let idx = ctx.state.val.msgs.length() - 1
+  // 审计 P1 同类：这里原本捕获 `msgs[idx]` 下标，等验证跑完再写回。验证期间用户
+  // 切了会话，`state.msgs` 已经指向**另一个会话**的数组——结果会写进别的会话，
+  // 新会话消息更少时直接越界崩溃。改成 (会话 id, 消息 mid) 稳定寻址。
+  let verify_sid = if ctx.state.val.active_session >= 0 &&
+    ctx.state.val.active_session < ctx.state.val.sessions.length() {
+    ctx.state.val.sessions[ctx.state.val.active_session].id
+  } else {
+    -1
+  }
+  let verify_msg = desktop_msg("ai", "自动验证 · \{plan.kind()}\n")
+  ctx.state.val.msgs.push(verify_msg)
+  let verify_mid = verify_msg.mid
   ctx.dirty.val = true
   tg.spawn_bg(() => {
     @mooncoder.log_append("verify 开始: \{plan.kind()} @ \{verify_wd}")
     let results = @verify.run_plan(plan, workdir=verify_wd)
     let report = @verify.render(results)
     let ok = @verify.all_ok(results)
-    ctx.state.val.msgs[idx].text =
-      "自动验证 · \{plan.kind()} · " + (if ok { "通过" } else { "未通过" }) + "\n\n" + report
-    ctx.state.val.msgs.push(
-      desktop_msg(
-        "sys",
-        @verify.summary_line(results) + "（可在设置 → 协作 开启自动修复闭环）",
-      ),
+    let final_text = "自动验证 · \{plan.kind()} · " +
+      (if ok { "通过" } else { "未通过" }) + "\n\n" + report
+    let wrote = desktop_msg_with(
+      ctx.state.val.sessions,
+      verify_sid,
+      verify_mid,
+      fn(m) { m.text = final_text },
     )
+    if !wrote {
+      @mooncoder.log_append(
+        "verify 结果已丢弃：会话 \{verify_sid} 的消息 #\{verify_mid} 已不存在",
+      )
+    } else {
+      // 结论行只追加到发起会话，不污染用户后来切过去的会话
+      match desktop_session_by_id(ctx.state.val.sessions, verify_sid) {
+        Some(s) =>
+          s.msgs.push(
+            desktop_msg(
+              "sys",
+              @verify.summary_line(results) + "（可在设置 → 协作 开启自动修复闭环）",
+            ),
+          )
+        None => ()
+      }
+    }
     @mooncoder.log_append("verify 结束: " + (if ok { "通过" } else { "失败" }))
     ctx.state.val = { ..ctx.state.val, busy: false }
     desktop_persist_sessions(ctx)
@@ -8359,7 +6176,7 @@ fn desktop_handle_command(ctx : DesktopCtx, line : String) -> Bool {
   let tokens = desktop_tokens(trimmed)
   let cmd = if tokens.length() > 0 { desktop_ascii_lower(tokens[0]) } else { "" }
   let arg = if tokens.length() > 1 {
-    trimmed[tokens[0].length() + 1:].to_string().trim().to_owned()
+    trimmed[tokens[0].length() + 1:].to_owned().trim().to_owned()
   } else {
     ""
   }
@@ -8445,23 +6262,22 @@ fn desktop_handle_command(ctx : DesktopCtx, line : String) -> Bool {
     }
     "/compress" => {
       let st = ctx.state.val
-      let sid = st.sessions[st.active_session].id
-      for s in st.sessions {
-        if s.id == sid {
-          let keep = 8
-          let upto = s.msgs.length() - keep
-          if upto > s.compressed_upto {
-            let summary = desktop_build_session_summary(s, upto)
-            if summary != "" {
-              s.summary = summary
-              s.compressed_upto = upto
-            }
-          }
-        }
+      if st.active_session < 0 || st.active_session >= st.sessions.length() {
+        desktop_sys_msg(ctx, "当前没有可压缩的会话。")
+        return true
       }
+      let sid = st.sessions[st.active_session].id
+      // 统一入口：本地摘要同步完成；模型摘要后台排队，失败回落本地。
+      let r = desktop_compress_session(ctx, sid)
       desktop_persist_sessions(ctx)
       let act = ctx.state.val.sessions[ctx.state.val.active_session]
-      if act.summary != "" {
+      if r == 2 {
+        // 模型摘要异步返回，此刻 compressed_upto 还没推进，不报具体条数。
+        desktop_sys_msg(
+          ctx,
+          "已用模型开始压缩早期消息（完成后自动应用；失败自动回落本地摘要）。",
+        )
+      } else if r == 1 && act.summary != "" {
         desktop_sys_msg(
           ctx,
           "已压缩较早的 \{act.compressed_upto} 条消息为摘要（原始记录仍保留，历史请求会带上摘要）。",
@@ -8478,7 +6294,7 @@ fn desktop_handle_command(ctx : DesktopCtx, line : String) -> Bool {
       if arg == "" {
         desktop_sys_msg(
           ctx,
-          "多 Agent 协同：\{if ctx.ui.val.multi_agent { "开启" } else { "关闭" }} · 自动验证：\{if ctx.ui.val.auto_verify { "开启" } else { "关闭" }}。用法：/collab on|off",
+          "多 Agent 协同：\{if ctx.ui.val.multi_agent { "开启" } else { "关闭" }} · 自动验证：\{if ctx.ui.val.auto_verify { "开启" } else { "关闭" }} · 执行者上限：\{ctx.ui.val.executors}（按任务数自动分配） · 修复轮数：\{ctx.ui.val.max_fix_rounds}。用法：/collab on|off",
         )
       } else {
         let a = desktop_ascii_lower(arg)
@@ -8493,12 +6309,40 @@ fn desktop_handle_command(ctx : DesktopCtx, line : String) -> Bool {
     "/agents" =>
       desktop_sys_msg(
         ctx,
-        "多 Agent 角色：规划者（只读调研 + 计划）→ 执行者（改代码 + 自测）→ 验证者（构建/测试，失败回灌修复）→ 审查者（风险与交付结论）。当前：\{if ctx.ui.val.multi_agent { "开启" } else { "关闭" }}（/collab on 开启，设置 → 协作 可配置自动验证）。",
+        "多 Agent 角色：规划者（先确定任务数并标注依赖，再给出计划）→ 执行者（按独立任务组分配，最多 \{ctx.ui.val.executors} 名，改代码 + 自测）→ 验证者（构建/测试，失败回灌修复 ≤\{ctx.ui.val.max_fix_rounds} 轮）→ 审查者（风险与交付结论）。当前：\{if ctx.ui.val.multi_agent { "开启" } else { "关闭" }}（/collab on 开启，设置 → 协作 可配置执行者上限与修复轮数）。",
       )
+    "/integrations" =>
+      if desktop_ascii_lower(arg) == "open" {
+        desktop_open_settings_at(ctx, 5)
+      } else {
+        let sb = StringBuilder()
+        sb.write_string("集成状态")
+        for p in @clients.integration_providers() {
+          let enabled = desktop_ui_integration_enabled(ctx.ui.val, p.id)
+          let status = match g_integrations.val.runtimes.get(p.id) {
+            Some(rt) => (rt.status)()
+            None => if enabled { "等待连接" } else { "未启用" }
+          }
+          let mirror = if desktop_ui_integration_mirror(ctx.ui.val, p.id) {
+            "开"
+          } else {
+            "关"
+          }
+          sb.write_string(" · ")
+          sb.write_string(p.name)
+          sb.write_string("：")
+          sb.write_string(status)
+          sb.write_string("（镜像")
+          sb.write_string(mirror)
+          sb.write_string("）")
+        }
+        sb.write_string("。输入 /integrations open 打开「设置 → 集成」。")
+        desktop_sys_msg(ctx, sb.to_string())
+      }
     _ =>
       desktop_sys_msg(
         ctx,
-        "未知命令 \{cmd}。可用：/settings /model /url /key /theme /themes /config /verify /plugins /collab /agents",
+        "未知命令 \{cmd}。可用：/settings /model /url /key /theme /themes /config /verify /plugins /collab /agents /integrations",
       )
   }
   true
@@ -8518,6 +6362,49 @@ fn desktop_collab_agent_label(stage : String) -> String {
 }
 
 ///|
+/// 危险操作确认（全局串行）：并行执行者 / 后台会话可能同时请求确认，
+/// 单一 pending_confirm 槽位若被覆盖，前一个确认会永远等不到结果而卡住。
+async fn desktop_confirm_tool(ctx : DesktopCtx, name : String, args : String) -> Bool {
+  if ctx.session_allow.val.contains(name) {
+    @mooncoder.log_append("confirm \{name}: allowlist 命中，直接放行")
+    return true
+  }
+  // 排队：同一时刻只展示一个确认弹窗，避免并行执行者互相覆盖。
+  while ctx.confirm_lock.val && !ctx.done.val {
+    @async.sleep(50)
+  }
+  if ctx.done.val {
+    return false
+  }
+  // 排队期间可能有别的任务选择“总是允许”，拿到锁后重新检查。
+  if ctx.session_allow.val.contains(name) {
+    @mooncoder.log_append("confirm \{name}: 排队期间已加入 allowlist，直接放行")
+    return true
+  }
+  ctx.confirm_lock.val = true
+  defer {
+    ctx.pending_confirm.val = None
+    ctx.confirm_lock.val = false
+  }
+  @mooncoder.log_append("confirm \{name}: allowlist 未命中，弹窗确认")
+  let decision : Ref[Int] = Ref(0)
+  ctx.pending_confirm.val = Some({ name, args, decision })
+  desktop_repaint(ctx)
+  // All MoonBit code runs on the main thread under the gpui-driven external
+  // event loop, so sleeping here lets pointer events flow and the UI writes
+  // `decision` — the agent task just suspends.
+  while decision.val == 0 && !ctx.done.val {
+    @async.sleep(50)
+  }
+  if decision.val == 2 {
+    ctx.session_allow.val.set(name, true)
+    @mooncoder.log_append("confirm \{name}: 总是允许 → allowlist 已写入")
+  }
+  desktop_repaint(ctx)
+  decision.val == 1 || decision.val == 2
+}
+
+///|
 /// Multi-agent submission: planner → executor → verify/fix → reviewer.
 /// Each stage streams into its own sub-agent message so the transcript of every
 /// sub-agent (text, reasoning, tool calls) stays independently viewable.
@@ -8533,31 +6420,70 @@ async fn desktop_run_multi_agent(
   task_session_id : Int,
   task_workdir : String,
 ) -> Unit {
-  let stage_idx = Ref(-1)
+  // 兜底清理：无论 pipeline 正常结束、报错还是被取消，都必须清掉主会话与
+  // 所有子会话的 generating / stop_requested，否则执行者子会话会一直显示“生成中”。
+  let finish_cleanup = fn() {
+    let st = ctx.state.val
+    for s in st.sessions {
+      if s.id == task_session_id || s.parent == task_session_id {
+        s.generating = false
+        s.stop_requested = false
+      }
+    }
+    ctx.state.val = {
+      ..ctx.state.val,
+      busy: desktop_active_generating(ctx.state.val),
+    }
+    desktop_persist_sessions(ctx)
+    desktop_repaint(ctx)
+  }
+  defer finish_cleanup()
+  // 上一次异常退出的执行者子会话可能残留生成态，本轮开始前先清一遍。
+  for s in ctx.state.val.sessions {
+    if s.parent == task_session_id {
+      s.generating = false
+      s.stop_requested = false
+    }
+  }
+  // 稳定寻址（审计 P1）：只持有 (会话 id, 消息 id)，写入时重新解析。
+  // 会话被压缩（msgs 数组被重建）/ 被删除后写不中 → 丢弃，绝不落到别的消息上。
+  let stage_mid = Ref(0)
   let got_output = Ref(false)
   // 当前阶段对应的子智能体会话（跨会话管理：侧栏可见 / 可打开 / 可续聊）。
   let child_id = Ref(-1)
-  let child_msg = Ref(-1)
+  let child_mid = Ref(0)
+  // 并行执行者视图：执行者下标 → (origin 消息 mid, 子会话 id, 子会话消息 mid)。
+  // 每名执行者有独立的侧栏子会话与转录，互不交错。
+  let exec_views : Ref[Map[Int, (Int, Int, Int)]] = Ref(Map([]))
+  // 写入原语：mid <= 0 或目标已消失返回 false（调用方据此跳过持久化 / 重绘）。
+  let write_msg = fn(sid : Int, mid : Int, f : (ChatMsg) -> Unit) -> Bool {
+    if mid <= 0 {
+      return false
+    }
+    desktop_msg_with(ctx.state.val.sessions, sid, mid, f)
+  }
   // 每个阶段同时写入两条转录：主会话（带子 Agent 标签）与独立子会话。
   let begin_stage = fn(name : String, desc : String) {
     if !origin_alive() {
       return
     }
-    if stage_idx.val >= 0 {
-      let prev = origin_msgs[stage_idx.val]
-      if prev.text == "" && prev.reasoning == "" && prev.tool_log.length() == 0 {
-        prev.text = "（本阶段无输出）"
-      }
+    if stage_mid.val > 0 {
+      ignore(write_msg(task_session_id, stage_mid.val, fn(prev) {
+        if prev.text == "" && prev.reasoning == "" && prev.tool_log.length() == 0 {
+          prev.text = "（本阶段无输出）"
+        }
+      }))
     }
     let label = desktop_collab_agent_label(name)
     let title = if desc == "" { label } else { label + " · " + desc }
-    origin_msgs.push(desktop_agent_msg(title, ""))
-    stage_idx.val = origin_msgs.length() - 1
+    let stage_msg = desktop_agent_msg(title, "")
+    stage_mid.val = stage_msg.mid
+    origin_msgs.push(stage_msg)
     got_output.val = false
     // 为当前阶段准备一个可独立打开的 child session。
     let cid = desktop_ensure_child_session(ctx, task_session_id, label)
     child_id.val = cid
-    child_msg.val = -1
+    child_mid.val = 0
     let st = ctx.state.val
     let ci = desktop_session_index(st, cid)
     if ci >= 0 {
@@ -8572,8 +6498,9 @@ async fn desktop_run_multi_agent(
         cs.msgs.push(desktop_msg("user", "任务：\{prompt}"))
       }
       cs.msgs.push(desktop_msg("sys", if desc == "" { "—— \{label} ——" } else { "—— \{label} · \{desc} ——" }))
-      cs.msgs.push(desktop_msg("ai", ""))
-      child_msg.val = cs.msgs.length() - 1
+      let cm = desktop_msg("ai", "")
+      child_mid.val = cm.mid
+      cs.msgs.push(cm)
       cs.title = label
       cs.generating = true
     }
@@ -8583,79 +6510,179 @@ async fn desktop_run_multi_agent(
     }
   }
   let append = fn(s : String) {
-    if !origin_alive() || stage_idx.val < 0 {
+    if !origin_alive() || stage_mid.val <= 0 {
       return
     }
     if s != "" {
       got_output.val = true
-      let m = origin_msgs[stage_idx.val]
-      m.text = m.text + s
+      ignore(write_msg(task_session_id, stage_mid.val, fn(m) { m.text = m.text + s }))
       // 同步写入子智能体会话转录
-      let st = ctx.state.val
-      let ci = desktop_session_index(st, child_id.val)
-      if ci >= 0 && child_msg.val >= 0 && child_msg.val < st.sessions[ci].msgs.length() {
-        st.sessions[ci].msgs[child_msg.val].text = st.sessions[ci].msgs[child_msg.val].text + s
-      }
+      ignore(write_msg(child_id.val, child_mid.val, fn(m) { m.text = m.text + s }))
       desktop_persist_sessions_throttled(ctx)
       if origin_is_active() {
         desktop_repaint(ctx)
       }
     }
   }
+  // ---- 并行执行者回调（多执行者时每人有独立子会话与消息）----
+  let exec_begin = fn(idx : Int, total : Int, desc : String) -> Unit {
+    if !origin_alive() {
+      return
+    }
+    let label = "执行者 \{idx + 1}/\{total}"
+    let title = if desc == "" { label } else { label + " · " + desc }
+    let om = desktop_agent_msg(title, "")
+    let omid = om.mid
+    origin_msgs.push(om)
+    let cid = desktop_ensure_child_session(ctx, task_session_id, label)
+    let mut cmid = 0
+    let st = ctx.state.val
+    let ci = desktop_session_index(st, cid)
+    if ci >= 0 {
+      let cs = st.sessions[ci]
+      if cs.msgs.length() == 0 {
+        cs.msgs.push(desktop_msg("user", "任务：\{prompt}"))
+      }
+      cs.msgs.push(desktop_msg("sys", "—— \{title} ——"))
+      let cm = desktop_msg("ai", "")
+      cmid = cm.mid
+      cs.msgs.push(cm)
+      cs.title = label
+      cs.generating = true
+    }
+    exec_views.val.set(idx, (omid, cid, cmid))
+    desktop_persist_sessions_throttled(ctx)
+    if origin_is_active() {
+      desktop_repaint(ctx)
+    }
+  }
+  let exec_view = fn(idx : Int) -> (Int, Int, Int)? {
+    exec_views.val.get(idx)
+  }
+  let exec_append = fn(idx : Int, s : String) -> Unit {
+    if !origin_alive() || s == "" {
+      return
+    }
+    if exec_view(idx) is Some(v) {
+      let (omid, cid, cmid) = v
+      ignore(write_msg(task_session_id, omid, fn(m) { m.text = m.text + s }))
+      ignore(write_msg(cid, cmid, fn(m) { m.text = m.text + s }))
+      desktop_persist_sessions_throttled(ctx)
+      if origin_is_active() {
+        desktop_repaint(ctx)
+      }
+    }
+  }
+  let exec_reasoning = fn(idx : Int, s : String) -> Unit {
+    if !origin_alive() || s == "" {
+      return
+    }
+    if exec_view(idx) is Some(v) {
+      let (omid, cid, cmid) = v
+      let grow = fn(m : ChatMsg) {
+        m.reasoning = m.reasoning + s
+        if m.text == "" {
+          m.show_reasoning = true
+        }
+      }
+      ignore(write_msg(task_session_id, omid, grow))
+      ignore(write_msg(cid, cmid, grow))
+      desktop_persist_sessions_throttled(ctx)
+      if origin_is_active() {
+        desktop_repaint(ctx)
+      }
+    }
+  }
+  let exec_tool = fn(idx : Int, name : String, args : String) -> Unit {
+    if !origin_alive() {
+      return
+    }
+    let mut a = args
+    if a.length() > 60 {
+      a = @mooncoder.js_substr(a, 0, 60) + "…"
+    }
+    let line = "[调用] \{name} \{a}"
+    if exec_view(idx) is Some(v) {
+      let (omid, cid, cmid) = v
+      let push = fn(m : ChatMsg) { m.tool_log.push(line) }
+      ignore(write_msg(task_session_id, omid, push))
+      ignore(write_msg(cid, cmid, push))
+    }
+    desktop_repaint(ctx)
+  }
+  let exec_tool_result = fn(idx : Int, result : String) -> Unit {
+    if !origin_alive() {
+      return
+    }
+    let mut r = result
+    if r.length() > 200 {
+      r = @mooncoder.js_substr(r, 0, 200) + "…"
+    }
+    let line = "[完成] \{r}"
+    if exec_view(idx) is Some(v) {
+      let (omid, cid, cmid) = v
+      let push = fn(m : ChatMsg) { m.tool_log.push(line) }
+      ignore(write_msg(task_session_id, omid, push))
+      ignore(write_msg(cid, cmid, push))
+    }
+    desktop_repaint(ctx)
+  }
   @orchestrator.run_pipeline(
     config,
     prompt,
     history~,
-    @orchestrator.PipelineOptions::make(ctx.ui.val.auto_verify, 2),
+    @orchestrator.PipelineOptions::make(
+      ctx.ui.val.auto_verify,
+      ctx.ui.val.max_fix_rounds,
+      executors=ctx.ui.val.executors,
+      planner_tool_rounds=ctx.ui.val.planner_tool_rounds,
+      tool_rounds=ctx.ui.val.tool_rounds,
+    ),
     should_stop=origin_stop,
     on_stage=fn(name, desc) {
       begin_stage(name, desc)
     },
     on_delta=fn(s) { append(s) },
+    on_executor_stage=fn(i, t, d) { exec_begin(i, t, d) },
+    on_executor_delta=fn(i, s) { exec_append(i, s) },
+    on_executor_reasoning=fn(i, s) { exec_reasoning(i, s) },
+    on_executor_tool=fn(i, n, a) { exec_tool(i, n, a) },
+    on_executor_tool_result=fn(i, r) { exec_tool_result(i, r) },
     on_reasoning=fn(s) {
-      if !origin_alive() || stage_idx.val < 0 { return }
-      let m = origin_msgs[stage_idx.val]
-      m.reasoning = m.reasoning + s
-      if !got_output.val {
-        m.show_reasoning = true
+      if !origin_alive() || stage_mid.val <= 0 { return }
+      let grow = fn(m : ChatMsg) {
+        m.reasoning = m.reasoning + s
+        if !got_output.val {
+          m.show_reasoning = true
+        }
       }
-      let st = ctx.state.val
-      let ci = desktop_session_index(st, child_id.val)
-      if ci >= 0 && child_msg.val >= 0 && child_msg.val < st.sessions[ci].msgs.length() {
-        let cm = st.sessions[ci].msgs[child_msg.val]
-        cm.reasoning = cm.reasoning + s
-      }
+      ignore(write_msg(task_session_id, stage_mid.val, grow))
+      ignore(write_msg(child_id.val, child_mid.val, fn(m) { m.reasoning = m.reasoning + s }))
       desktop_persist_sessions_throttled(ctx)
       desktop_repaint(ctx)
     },
     on_tool=fn(name, args) {
-      if !origin_alive() || stage_idx.val < 0 { return }
+      if !origin_alive() || stage_mid.val <= 0 { return }
       let mut a = args
       if a.length() > 60 {
         a = @mooncoder.js_substr(a, 0, 60) + "…"
       }
       let line = "[调用] \{name} \{a}"
-      origin_msgs[stage_idx.val].tool_log.push(line)
-      let st = ctx.state.val
-      let ci = desktop_session_index(st, child_id.val)
-      if ci >= 0 && child_msg.val >= 0 && child_msg.val < st.sessions[ci].msgs.length() {
-        st.sessions[ci].msgs[child_msg.val].tool_log.push(line)
-      }
+      let push = fn(m : ChatMsg) { m.tool_log.push(line) }
+      ignore(write_msg(task_session_id, stage_mid.val, push))
+      ignore(write_msg(child_id.val, child_mid.val, push))
       desktop_repaint(ctx)
     },
     on_tool_result=fn(result) {
-      if !origin_alive() || stage_idx.val < 0 { return }
+      if !origin_alive() || stage_mid.val <= 0 { return }
       let mut r = result
       if r.length() > 200 {
         r = @mooncoder.js_substr(r, 0, 200) + "…"
       }
       let line = "[完成] \{r}"
-      origin_msgs[stage_idx.val].tool_log.push(line)
-      let st = ctx.state.val
-      let ci = desktop_session_index(st, child_id.val)
-      if ci >= 0 && child_msg.val >= 0 && child_msg.val < st.sessions[ci].msgs.length() {
-        st.sessions[ci].msgs[child_msg.val].tool_log.push(line)
-      }
+      let push = fn(m : ChatMsg) { m.tool_log.push(line) }
+      ignore(write_msg(task_session_id, stage_mid.val, push))
+      ignore(write_msg(child_id.val, child_mid.val, push))
       desktop_persist_sessions_throttled(ctx)
       desktop_repaint(ctx)
     },
@@ -8672,24 +6699,23 @@ async fn desktop_run_multi_agent(
             } else {
               reply
             }
-            if stage_idx.val >= 0 {
-              origin_msgs[stage_idx.val].text = placeholder
+            if stage_mid.val > 0 {
+              ignore(write_msg(task_session_id, stage_mid.val, fn(m) { m.text = placeholder }))
             } else {
               origin_msgs.push(desktop_agent_msg("协作", placeholder))
             }
-            let st = ctx.state.val
-            let ci = desktop_session_index(st, child_id.val)
-            if ci >= 0 && child_msg.val >= 0 && child_msg.val < st.sessions[ci].msgs.length() &&
-              st.sessions[ci].msgs[child_msg.val].text == "" {
-              st.sessions[ci].msgs[child_msg.val].text = placeholder
-            }
+            ignore(write_msg(child_id.val, child_mid.val, fn(m) {
+              if m.text == "" {
+                m.text = placeholder
+              }
+            }))
           }
           @mooncoder.log_append("collab done ok=true stopped=\{stopped}")
         }
         Err(err) => {
           if stopped {
             // 用户主动停止不是失败：保留已收内容，只追加停止说明，不弹失败提示。
-            if stage_idx.val >= 0 {
+            if stage_mid.val > 0 {
               append("\n\n⏹ 已停止（保留以上已收内容）")
             }
             if alive {
@@ -8727,24 +6753,7 @@ async fn desktop_run_multi_agent(
     dangerous=ctx.ui.val.dangerous,
     workdir=task_workdir,
     confirm=async fn(name, args) {
-      if ctx.session_allow.val.contains(name) {
-        @mooncoder.log_append("confirm \{name}: allowlist 命中，直接放行")
-        return true
-      }
-      @mooncoder.log_append("confirm \{name}: allowlist 未命中，弹窗确认")
-      let decision : Ref[Int] = Ref(0)
-      ctx.pending_confirm.val = Some({ name, args, decision })
-      desktop_repaint(ctx)
-      while decision.val == 0 && !ctx.done.val {
-        @async.sleep(50)
-      }
-      ctx.pending_confirm.val = None
-      if decision.val == 2 {
-        ctx.session_allow.val.set(name, true)
-        @mooncoder.log_append("confirm \{name}: 总是允许 → allowlist 已写入")
-      }
-      desktop_repaint(ctx)
-      decision.val == 1 || decision.val == 2
+      desktop_confirm_tool(ctx, name, args)
     },
   )
 }
@@ -8752,6 +6761,64 @@ async fn desktop_run_multi_agent(
 ///|
 /// Async submit: push the user message, spawn a background agent task that
 /// streams the reply into a live "ai" message. Never blocks the UI loop.
+///|
+/// 拼接多条文本（跳过空白项），用于 Ctrl+Enter 把排队消息 + 当前输入合成一条。
+fn desktop_join_messages(parts : Array[String]) -> String {
+  let sb = StringBuilder()
+  let mut first = true
+  for part in parts {
+    let t = part.trim().to_owned()
+    if t != "" {
+      if !first {
+        sb.write_string("\n\n")
+      }
+      sb.write_string(t)
+      first = false
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Ctrl+Enter「插话」：把当前输入与所有排队消息合成一条，请求停止当前生成，
+/// 并把它插到队列最前面；生成真正结束后由 `desktop_maybe_flush_queue` 发送。
+fn desktop_interject_queue(ctx : DesktopCtx) -> Unit {
+  let st = ctx.state.val
+  if st.active_session < 0 || st.active_session >= st.sessions.length() {
+    return
+  }
+  let parts : Array[String] = []
+  for text in desktop_queue_active(ctx) {
+    parts.push(text)
+  }
+  if st.input.trim() != "" {
+    parts.push(st.input)
+  }
+  if parts.length() == 0 {
+    return
+  }
+  let combined = desktop_join_messages(parts)
+  if combined == "" {
+    return
+  }
+  let sid = st.sessions[st.active_session].id
+  desktop_queue_clear(ctx, sid)
+  desktop_queue_prepend(ctx, sid, combined)
+  st.sessions[st.active_session].stop_requested = true
+  ctx.state.val = {
+    ..ctx.state.val,
+    input: "",
+    input_caret: 0,
+    input_anchor: 0,
+    input_view_row: 0,
+    input_view_manual: false,
+    input_manual_caret: 0,
+    busy: true,
+  }
+  desktop_sys_msg(ctx, "已请求停止当前生成；停止后立即发送插话（含排队消息）。")
+  ctx.dirty.val = true
+}
+
 fn desktop_submit(ctx : DesktopCtx) -> Unit {
   let prompt = ctx.state.val.input
   let st0 = ctx.state.val
@@ -8763,6 +6830,38 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
     return
   }
   if active_gen {
+    // 生成中：斜杠命令仍立即执行；普通消息进入队列，等生成结束自动发送。
+    if prompt.trim().has_prefix("/") {
+      if desktop_handle_command(ctx, prompt) {
+        ctx.state.val = {
+          ..ctx.state.val,
+          input: "",
+          input_caret: 0,
+          input_anchor: 0,
+          scroll: 0,
+        }
+        desktop_repaint(ctx)
+        return
+      }
+    }
+    if st0.attachments.length() > 0 {
+      desktop_sys_msg(ctx, "生成中无法排队附件，请等待当前回复结束后再发送。")
+      return
+    }
+    let sid = st0.sessions[st0.active_session].id
+    desktop_queue_add(ctx, sid, prompt)
+    ctx.state.val = {
+      ..ctx.state.val,
+      input: "",
+      input_caret: 0,
+      input_anchor: 0,
+      input_view_row: 0,
+      input_view_manual: false,
+      input_manual_caret: 0,
+      scroll: 0,
+    }
+    ctx.dirty.val = true
+    desktop_repaint(ctx)
     return
   }
   // 附件拼进 prompt（文本读内容 100KB 截断；图片走多模态直发；二进制只提示）
@@ -8776,6 +6875,23 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
   }
   if desktop_handle_command(ctx, prompt) {
     ctx.state.val = { ..ctx.state.val, input: "", input_caret: 0, input_anchor: 0, scroll: 0 }
+    desktop_repaint(ctx)
+    return
+  }
+  // 集成镜像会话只读：正常消息不会发回外部平台，避免用户误以为已发送。
+  if st0.active_session >= 0 && st0.active_session < st0.sessions.length() &&
+    st0.sessions[st0.active_session].integration != "" {
+    desktop_sys_msg(
+      ctx,
+      "此会话是外部平台（飞书 / 泛微 OA）的镜像，请在对应客户端中回复；桌面端输入不会发送到外部平台（斜杠命令仍可用）。",
+    )
+    ctx.state.val = {
+      ..ctx.state.val,
+      input: "",
+      input_caret: 0,
+      input_anchor: 0,
+      scroll: 0,
+    }
     desktop_repaint(ctx)
     return
   }
@@ -8795,7 +6911,11 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
   ctx.last_timer_sec.val = -1
   // 会话历史（多轮上下文）：必须在写入本轮 user 消息之前快照，
   // 否则历史里会重复包含当前 prompt。
-  let history = desktop_history_msgs(st0.sessions[st0.active_session])
+  let history = desktop_history_msgs(
+    st0.sessions[st0.active_session],
+    desktop_ctx_int(ctx.ui.val.context, "recent_msgs"),
+    desktop_ctx_int(ctx.ui.val.context, "recent_chars"),
+  )
   @mooncoder.log_append("会话历史: \{history.length()} 条（已带上多轮上下文）")
   // 写入发起会话的 msgs（捕获数组引用：切走后任务继续写回原会话）
   let origin_msgs = st0.sessions[st0.active_session].msgs
@@ -8808,7 +6928,9 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
   let prompt = full_prompt
   // title the session from its first user message
   let st = ctx.state.val
-  if st.sessions[st.active_session].title == "新会话" || st.sessions[st.active_session].title == "" {
+  if st.sessions[st.active_session].integration == "" &&
+    (st.sessions[st.active_session].title == "新会话" ||
+      st.sessions[st.active_session].title == "") {
     st.sessions[st.active_session].title = desktop_session_title(st.msgs)
     desktop_persist_sessions(ctx)
   }
@@ -8895,6 +7017,10 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
     act.id == task_session_id || act.parent == task_session_id
   }
   let origin_stop_requested = fn() -> Bool {
+    // 发起会话被删除后已无接收者：当作「停止」，避免继续白烧 token。
+    if !origin_alive() {
+      return true
+    }
     let st = ctx.state.val
     let mut stop = false
     for s in st.sessions {
@@ -8933,40 +7059,52 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
           desktop_run_multi_agent(ctx, config, prompt, origin_alive~, origin_is_active~, origin_stop=origin_stop_requested, origin_msgs, history, task_session_id, task_workdir)
         } else {
         // A live (empty) AI message is appended immediately into the ORIGIN
-        // session's msgs (captured array ref) — switching away never breaks it.
-        origin_msgs.push(desktop_msg("ai", ""))
-        let idx = origin_msgs.length() - 1
+        // session's msgs — switching away never breaks it.
+        // 审计 P1：回调不再持有数组下标（压缩 / 裁剪后会指向别的消息），
+        // 只记 (task_session_id, ai_mid)，写入时重新解析；找不到就丢弃。
+        let ai_msg = desktop_msg("ai", "")
+        let ai_mid = ai_msg.mid
+        origin_msgs.push(ai_msg)
         let content = Ref("")
         let got_content = Ref(false)
-        let flush = fn() {
-          if !origin_alive() {
-            @mooncoder.log_append("结果已丢弃：会话已删除 (task_sid=\{task_session_id})")
+        let dropped = Ref(false)
+        let apply = fn(f : (ChatMsg) -> Unit) -> Bool {
+          let ok = desktop_msg_with(ctx.state.val.sessions, task_session_id, ai_mid, f)
+          if !ok && !dropped.val {
+            dropped.val = true
+            @mooncoder.log_append("结果已丢弃：会话 \{task_session_id} 的消息 #\{ai_mid} 已不存在")
+          }
+          ok
+        }
+        let on_delta = fn(s : String) {
+          // first content delta auto-collapses the reasoning section
+          let first = !got_content.val
+          got_content.val = true
+          content.val = content.val + s
+          let text = content.val
+          if !apply(fn(m) {
+            if first {
+              m.show_reasoning = false
+            }
+            m.text = text
+          }) {
             return
           }
-          origin_msgs[idx].text = content.val
           desktop_persist_sessions_throttled(ctx)
           if origin_is_active() {
             desktop_repaint(ctx)
           }
         }
-        let on_delta = fn(s : String) {
-          // first content delta auto-collapses the reasoning section
-          if !got_content.val {
-            got_content.val = true
-            origin_msgs[idx].show_reasoning = false
-          }
-          content.val = content.val + s
-          flush()
-        }
         let on_reasoning = fn(s : String) {
-          if !origin_alive() {
+          let expand = !got_content.val
+          if !apply(fn(m) {
+            m.reasoning = m.reasoning + s
+            // while nothing else is visible yet, keep the thinking expanded
+            if expand {
+              m.show_reasoning = true
+            }
+          }) {
             return
-          }
-          let m = origin_msgs[idx]
-          m.reasoning = m.reasoning + s
-          // while nothing else is visible yet, keep the thinking expanded
-          if !got_content.val {
-            m.show_reasoning = true
           }
           desktop_persist_sessions_throttled(ctx)
           if origin_is_active() {
@@ -9007,11 +7145,13 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
               } else {
                 reply
               }
-              origin_msgs[idx].text = stop_note(base)
+              let answer = stop_note(base)
+              ignore(apply(fn(m) { m.text = answer }))
             }
             Err(err) => {
               // 错误显示在 AI 回复位置（用户视线所在）；后台会话仅写回原会话
-              origin_msgs[idx].text = stop_note("（请求失败：\{err}）")
+              let failure = stop_note("（请求失败：\{err}）")
+              ignore(apply(fn(m) { m.text = failure }))
               if was_active {
                 ctx.state.val.msgs.push(desktop_msg("sys", "请求失败: \{err}"))
               }
@@ -9033,11 +7173,19 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
           }
         }
         let on_retry = fn(n : Int, total : Int) {
-          // 重试进度显示在 AI 消息里（发起会话；激活时才触发重绘）
-          if !origin_alive() {
+          // 重试进度显示在 AI 消息里（发起会话；激活时才触发重绘）。
+          // 关键：重试会重新流式输出，必须清空累计缓冲与旧文本，否则旧内容
+          // 会与重试内容拼接，UI/持久化出现重复段落（审计 P1-6）。
+          content.val = ""
+          got_content.val = false
+          let note = "⟳ 瞬时错误重试 (\{n}/\{total})"
+          if !apply(fn(m) {
+            m.text = note
+            m.reasoning = ""
+            m.show_reasoning = false
+          }) {
             return
           }
-          origin_msgs[idx].text = "⟳ 瞬时错误重试 (\{n}/\{total})"
           desktop_persist_sessions_throttled(ctx)
           if origin_is_active() {
             desktop_repaint(ctx)
@@ -9055,6 +7203,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             should_stop=origin_stop_requested,
             image_paths=image_paths,
             workdir=task_workdir,
+            on_retry~,
           )
         } else if !need_work {
           // 简单问题 / 闲聊：同样不暴露工具，直接简洁回答。
@@ -9068,6 +7217,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             should_stop=origin_stop_requested,
             image_paths=image_paths,
             workdir=task_workdir,
+            on_retry~,
           )
         } else {
           let on_tool = fn(name : String, args : String) {
@@ -9078,7 +7228,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             if a.length() > 60 {
               a = @mooncoder.js_substr(a, 0, 60) + "…"
             }
-            origin_msgs[idx].tool_log.push("[运行] \{name} \{a}")
+            ignore(apply(fn(m) { m.tool_log.push("[运行] \{name} \{a}") }))
             desktop_repaint(ctx)
           }
           let on_tool_result = fn(result : String) {
@@ -9090,7 +7240,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
               r = @mooncoder.js_substr(r, 0, 200) + "…"
             }
             let text = "[完成] \{r}"
-            origin_msgs[idx].tool_log.push(text)
+            ignore(apply(fn(m) { m.tool_log.push(text) }))
             desktop_persist_sessions_throttled(ctx)
             desktop_repaint(ctx)
           }
@@ -9108,29 +7258,10 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             on_retry=on_retry,
             image_paths=image_paths,
             workdir=task_workdir,
+            max_rounds=ctx.ui.val.tool_rounds,
             confirm=async fn(name, args) {
               // session-level "always allow" list (memory only)
-              if ctx.session_allow.val.contains(name) {
-                @mooncoder.log_append("confirm \{name}: allowlist 命中，直接放行")
-                return true
-              }
-              @mooncoder.log_append("confirm \{name}: allowlist 未命中，弹窗确认")
-              let decision : Ref[Int] = Ref(0)
-              ctx.pending_confirm.val = Some({ name, args, decision })
-              desktop_repaint(ctx)
-              // All MoonBit code runs on the main thread under the gpui-driven
-              // external event loop, so sleeping here lets pointer events flow
-              // and the UI writes `decision` — the agent task just suspends.
-              while decision.val == 0 && !ctx.done.val {
-                @async.sleep(50)
-              }
-              ctx.pending_confirm.val = None
-              if decision.val == 2 {
-                ctx.session_allow.val.set(name, true)
-                @mooncoder.log_append("confirm \{name}: 总是允许 → allowlist 已写入")
-              }
-              desktop_repaint(ctx)
-              decision.val == 1 || decision.val == 2
+              desktop_confirm_tool(ctx, name, args)
             },
           )
         }
@@ -9148,7 +7279,13 @@ fn desktop_clamp_scroll(ctx : DesktopCtx) -> Unit {
   let wsp = if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }
   let max_units = ((state.width - side - wsp - 2.0 * MARGIN - 14.0) / (FONT_SIZE * 0.62)).to_int().clamp(min=10, max=200)
   let total = desktop_total_lines(ctx, state, max_units)
-  let visible = ((state.height - STATUS_H - desktop_input_height(state) - 46.0 - TOOLBAR_H - WELCOME_H) / LINE_HEIGHT).to_int().clamp(min=1, max=10000)
+  let input_w = desktop_input_box_width(state, side, wsp)
+  let queue_h = desktop_queue_height(desktop_queue_active(ctx).length())
+  let queue_gap = if queue_h > 0.0 { 8.0 } else { 0.0 }
+  let visible = ((state.height - STATUS_H - desktop_input_height(state, input_w) -
+    queue_h - queue_gap - 46.0 - TOOLBAR_H - WELCOME_H) / LINE_HEIGHT)
+    .to_int()
+    .clamp(min=1, max=10000)
   let max_scroll = if total > visible { total - visible } else { 0 }
   ctx.state.val = { ..state, scroll: state.scroll.clamp(min=0, max=max_scroll) }
 }
@@ -9169,8 +7306,8 @@ fn desktop_msg_hit_test(
       let text = msg.text
       let line_txt = @mooncoder.js_substr(text, start, (end - start).clamp(min=0, max=1000000))
       let size = if msg.role == "sys" { SMALL_SIZE } else { FONT_SIZE }
-      let local = desktop_index_at_x(line_txt, p.x() - r.left(), size)
-      return Some((mi, (start + local).clamp(min=start, max=end)))
+      let at = desktop_index_at_x(line_txt, p.x() - r.left(), size)
+      return Some((mi, (start + at).clamp(min=start, max=end)))
     }
   }
   None
@@ -9222,26 +7359,24 @@ fn desktop_msg_hit_clamped(
 fn desktop_input_hit_test(ctx : DesktopCtx, p : @primitives.Point) -> Int {
   let state = ctx.state.val
   let l = ctx.layout.val
-  let lines = desktop_split_lines(state.input)
   let rects = l.input_line_rects
   if rects.length() == 0 {
     return state.input.length()
   }
   let mut chosen = -1
-  for i, (_start, r) in rects {
+  for i, (_start, _txt, r) in rects {
     if p.y() >= r.top() && p.y() < r.top() + r.size().height() {
       chosen = i
     }
   }
   if chosen < 0 {
-    let top = rects[0].1.top()
+    let top = rects[0].2.top()
     let idx = ((p.y() - top) / LINE_HEIGHT).to_int()
     chosen = idx.clamp(min=0, max=rects.length() - 1)
   }
-  let (start, r) = rects[chosen]
-  let line_txt = if chosen < lines.length() { lines[chosen] } else { "" }
-  let local = desktop_index_at_x(line_txt, p.x() - r.left(), FONT_SIZE)
-  start + local.clamp(min=0, max=line_txt.length())
+  let (start, line_txt, r) = rects[chosen]
+  let at = desktop_index_at_x(line_txt, p.x() - r.left(), FONT_SIZE)
+  start + at.clamp(min=0, max=line_txt.length())
 }
 
 ///|
@@ -9251,6 +7386,7 @@ fn desktop_handle_pointer(
   kind : Int, // 7 move, 8 down, 9 up
   position : @primitives.Point,
   pressed : Bool, // primary button down for this event
+  ctrl~ : Bool = false, // Ctrl 按下（工作区文件：插入路径而非打开）
 ) -> Unit {
   let l = ctx.layout.val
   let state = ctx.state.val
@@ -9269,6 +7405,9 @@ fn desktop_handle_pointer(
     pt_in(l.tb_settings_rect, position) ||
     pt_in(l.sidebar_search_rect, position) ||
     pt_in(l.sidebar_refresh_rect, position) ||
+    pt_in(l.sidebar_track_rect, position) ||
+    pt_in(l.queue_rect, position) ||
+    pt_in(l.workspace_root_rect, position) ||
     pt_in(l.att_rect, position) ||
     pt_in(l.inp_ws_rect, position) ||
     pt_in(l.inp_model_rect, position) ||
@@ -9281,7 +7420,7 @@ fn desktop_handle_pointer(
   if kind == 7 {
     // 输入框滚动条拖拽：指针移动时按 grab 偏移换算视口首行
     if ctx.input_scroll_grab.val is Some(grab) {
-      let total = desktop_split_lines(ctx.state.val.input).length()
+      let total = desktop_input_row_count(ctx)
       let visible = 6
       let max_view = if total > visible { total - visible } else { 0 }
       let track_top = l.input_track_rect.top()
@@ -9354,6 +7493,23 @@ fn desktop_handle_pointer(
       ctx.dirty.val = true
       return
     }
+    // 侧栏会话列表滚动条拖拽：thumb 顶部对齐（0 = 列表顶部）
+    if ctx.sidebar_scroll_drag.val is Some(grab) {
+      let track_h = l.sidebar_track_rect.size().height()
+      let thumb_h = l.sidebar_thumb_rect.size().height()
+      if track_h > thumb_h && l.sidebar_scrollable > 0 {
+        let ty = position.y() - grab
+        let ratio = ((ty - l.sidebar_track_rect.top()) / (track_h - thumb_h))
+          .clamp(min=0.0, max=1.0)
+        let target = (ratio * l.sidebar_scrollable.to_double()).to_int()
+        if target != ctx.sidebar_scroll.val {
+          ctx.sidebar_scroll.val = target
+          ctx.dirty.val = true
+        }
+      }
+      desktop_update_cursor(ctx)
+      return
+    }
     match ctx.scroll_drag.val {
       Some(grab) => {
         let track_h = l.track_rect.size().height()
@@ -9389,18 +7545,18 @@ fn desktop_handle_pointer(
     }
     // -0.6 输入框滚动条：thumb 拖拽 / 轨道点击（内容超封顶时）
     // 轨道只有 4px 宽，命中区向左右各放宽 6px，方便鼠标抓住拖动。
-    let inp_track_hit = @primitives.Rect::new(
+    let inp_track_hit = desktop_rect(
       l.input_track_rect.left() - 6.0,
       l.input_track_rect.top(),
       l.input_track_rect.size().width() + 12.0,
       l.input_track_rect.size().height(),
-    ).unwrap()
-    let inp_thumb_hit = @primitives.Rect::new(
+    )
+    let inp_thumb_hit = desktop_rect(
       inp_track_hit.left(),
       l.input_thumb_rect.top() - 2.0,
       inp_track_hit.size().width(),
       (l.input_thumb_rect.size().height() + 4.0).clamp(min=1.0, max=100000.0),
-    ).unwrap()
+    )
     let inp_scroll_active = l.input_track_rect.size().height() > 0.0 &&
       !ctx.settings_open.val &&
       !ctx.help_open.val &&
@@ -9409,9 +7565,13 @@ fn desktop_handle_pointer(
     if inp_scroll_active && pt_in(inp_thumb_hit, position) {
       // 抓住 thumb：记录 grab 偏移（指针相对 thumb 顶部的行比例）
       let track_h = l.input_track_rect.size().height()
-      let total = desktop_split_lines(ctx.state.val.input).length()
+      let total = desktop_input_row_count(ctx)
       let visible = 6
-      let thumb_h = (track_h * visible.to_double() / total.to_double()).clamp(min=16.0, max=track_h)
+      let thumb_h = desktop_clamp(
+        track_h * visible.to_double() / total.to_double(),
+        16.0,
+        track_h,
+      )
       let grab_ratio = ((position.y() - l.input_thumb_rect.top()) / thumb_h).clamp(min=0.0, max=1.0)
       ctx.input_scroll_grab.val = Some(grab_ratio)
       ctx.dirty.val = true
@@ -9422,7 +7582,7 @@ fn desktop_handle_pointer(
       // 轨道点击：视口跳到点击位置
       let track_top = l.input_track_rect.top()
       let track_h = l.input_track_rect.size().height()
-      let total = desktop_split_lines(ctx.state.val.input).length()
+      let total = desktop_input_row_count(ctx)
       let visible = 6
       let max_view = if total > visible { total - visible } else { 0 }
       let ratio = ((position.y() - track_top) / track_h).clamp(min=0.0, max=1.0)
@@ -9608,9 +7768,39 @@ fn desktop_handle_pointer(
       return
     }
     if ctx.sidebar_open.val {
+      // 「更多」弹出项优先（弹窗在菜单项上层）
+      if ctx.more_menu_open.val {
+        let mut picked = false
+        for _, (ii, r) in l.sidebar_more_rects {
+          if !picked && pt_in(r, position) {
+            picked = true
+            ctx.more_menu_open.val = false
+            if ii == 0 {
+              desktop_open_plugins_dir(ctx)
+            } else {
+              desktop_create_plugin_session(ctx)
+            }
+            desktop_update_cursor(ctx)
+            return
+          }
+        }
+        if !picked {
+          // 点弹窗外：仅收起弹窗
+          ctx.more_menu_open.val = false
+          ctx.dirty.val = true
+          desktop_update_cursor(ctx)
+          return
+        }
+      }
       for _, (kind, r) in l.sidebar_menu_rects {
         if pt_in(r, position) {
-          desktop_sidebar_menu(ctx, kind)
+          if kind == 2 {
+            ctx.more_menu_open.val = !ctx.more_menu_open.val
+            ctx.dirty.val = true
+          } else {
+            ctx.more_menu_open.val = false
+            desktop_sidebar_menu(ctx, kind)
+          }
           desktop_update_cursor(ctx)
           return
         }
@@ -9625,6 +7815,41 @@ fn desktop_handle_pointer(
       desktop_reload_sessions(ctx)
       desktop_update_cursor(ctx)
       return
+    }
+    // 侧栏滚动条：命中区左右各放宽 6px；thumb 内按下=拖拽，轨道=跳转
+    let sb_track_hit = desktop_rect(
+      l.sidebar_track_rect.left() - 6.0,
+      l.sidebar_track_rect.top(),
+      l.sidebar_track_rect.size().width() + 12.0,
+      l.sidebar_track_rect.size().height(),
+    )
+    if ctx.sidebar_open.val && l.sidebar_scrollable > 0 &&
+      l.sidebar_track_rect.size().height() > 0.0 &&
+      pt_in(sb_track_hit, position) {
+      let track_top = l.sidebar_track_rect.top()
+      let track_h = l.sidebar_track_rect.size().height()
+      let thumb_h = l.sidebar_thumb_rect.size().height()
+      if track_h > thumb_h {
+        let grab = if pt_in(l.sidebar_thumb_rect, position) {
+          position.y() - l.sidebar_thumb_rect.top()
+        } else {
+          let half = thumb_h * 0.5
+          let ty = (position.y() - half).clamp(
+            min=track_top,
+            max=track_top + track_h - thumb_h,
+          )
+          let ratio = ((ty - track_top) / (track_h - thumb_h)).clamp(
+            min=0.0,
+            max=1.0,
+          )
+          ctx.sidebar_scroll.val = (ratio * l.sidebar_scrollable.to_double()).to_int()
+          half
+        }
+        ctx.sidebar_scroll_drag.val = Some(grab)
+        ctx.dirty.val = true
+        desktop_update_cursor(ctx)
+        return
+      }
     }
     if ctx.sidebar_open.val && pt_in(l.sidebar_search_rect, position) {
       ctx.state.val = {
@@ -9647,11 +7872,28 @@ fn desktop_handle_pointer(
       desktop_update_cursor(ctx)
       return
     }
+    if ctx.workspace_open.val && pt_in(l.workspace_root_rect, position) {
+      desktop_browse_workspace(ctx, ctx.workspace_path.val)
+      desktop_repaint(ctx)
+      desktop_update_cursor(ctx)
+      return
+    }
+    if ctx.workspace_open.val && pt_in(l.workspace_back_rect, position) {
+      let parent = desktop_parent_dir(ctx.workspace_browse_path.val)
+      if parent != "" {
+        desktop_browse_workspace(ctx, parent)
+        desktop_repaint(ctx)
+      }
+      desktop_update_cursor(ctx)
+      return
+    }
     if ctx.workspace_open.val {
       for _, (f, r) in l.workspace_file_rects {
         if pt_in(r, position) {
-          let full = if ctx.workspace_path.val == "." { f } else { ctx.workspace_path.val + "\\" + f }
-          if !@mooncoder.js_path_exists(full + "\\.") {
+          let browse = ctx.workspace_browse_path.val
+          let full = if browse == "." { f } else { browse + "\\" + f }
+          if ctrl {
+            // Ctrl+点击：沿用旧行为，把路径插入输入框
             let st = ctx.state.val
             let added = (if st.input == "" { "" } else { " " }) + full
             ctx.state.val = {
@@ -9661,8 +7903,14 @@ fn desktop_handle_pointer(
               input_anchor: st.input.length() + added.length(),
               input_focused: true,
             }
-            desktop_repaint(ctx)
+          } else if @mooncoder.js_is_dir(full) {
+            // 文件夹：只改变面板浏览路径，不改变代理工作目录
+            desktop_browse_workspace(ctx, full)
+          } else {
+            // 文件：用系统默认程序打开查看（关联失败回退记事本）
+            @mooncoder.js_shell_open(full)
           }
+          desktop_repaint(ctx)
           desktop_update_cursor(ctx)
           return
         }
@@ -9787,12 +8035,62 @@ fn desktop_handle_pointer(
         return
       }
     }
+    // 3a-1. 排队消息卡片：✎ 编辑 / ➤ 立即发送 / ✕ 移除（只作用于当前会话）
+    if ctx.state.val.active_session >= 0 &&
+      ctx.state.val.active_session < ctx.state.val.sessions.length() &&
+      (l.queue_edit_rects.length() > 0 ||
+        l.queue_send_rects.length() > 0 ||
+        l.queue_remove_rects.length() > 0) {
+      let qsid = ctx.state.val.sessions[ctx.state.val.active_session].id
+      for _, (qi, r) in l.queue_edit_rects {
+        if pt_in(r, position) {
+          desktop_queue_edit(ctx, qsid, qi)
+          ctx.dirty.val = true
+          desktop_update_cursor(ctx)
+          return
+        }
+      }
+      for _, (qi, r) in l.queue_send_rects {
+        if pt_in(r, position) {
+          desktop_queue_send_now(ctx, qsid, qi)
+          ctx.dirty.val = true
+          desktop_update_cursor(ctx)
+          return
+        }
+      }
+      for _, (qi, r) in l.queue_remove_rects {
+        if pt_in(r, position) {
+          desktop_queue_remove(ctx, qsid, qi)
+          ctx.dirty.val = true
+          desktop_update_cursor(ctx)
+          return
+        }
+      }
+    }
+    // 队列区域的空白点击不穿透到文稿 / 输入框
+    if pt_in(l.queue_rect, position) {
+      desktop_update_cursor(ctx)
+      return
+    }
     // 3b. sidebar session items (✕ delete zones checked first)
     if ctx.sidebar_open.val {
       let mut consumed = false
       for _, (i, r) in l.sidebar_del_rects {
         if !consumed && pt_in(r, position) {
           desktop_delete_session(ctx, i)
+          consumed = true
+        }
+      }
+      if consumed {
+        desktop_update_cursor(ctx)
+        return
+      }
+      // 折叠/展开子会话：优先于条目选择
+      for _, (pid, r) in l.sidebar_toggle_rects {
+        if !consumed && pt_in(r, position) {
+          let cur = desktop_sidebar_collapsed(ctx.sidebar_collapsed.val, pid)
+          ctx.sidebar_collapsed.val.set(pid, !cur)
+          ctx.dirty.val = true
           consumed = true
         }
       }
@@ -9873,6 +8171,10 @@ fn desktop_handle_pointer(
     ctx.dirty.val = true
   }
   if kind == 9 {
+    if ctx.sidebar_scroll_drag.val is Some(_) {
+      ctx.sidebar_scroll_drag.val = None
+      ctx.dirty.val = true
+    }
     if ctx.input_scroll_grab.val is Some(_) {
       ctx.input_scroll_grab.val = None
       ctx.dirty.val = true
@@ -9899,19 +8201,29 @@ fn desktop_handle_pointer(
 
 ///|
 /// Process one batch of gpui events.
+///
+/// 先消费后台线程投递的集成事件（P1-5）：平台消息 / 流式增量都只在 UI 线程
+/// 落地，避免与渲染线程并发改同一个 msgs 数组。事件不产生窗口事件时也要
+/// 消费，所以这一句在 for 循环之前、且不依赖 events 是否为空。
 fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> Unit {
+  desktop_apply_integration_events(ctx)
   for event in events {
     if event.window() == ctx.window {
       let kind = event.kind()
       match kind {
-        @platform.Resized(width~, height~) =>
+        @platform.Resized(width~, height~) => {
           if width > 0.0 && height > 0.0 && !width.is_nan() && !height.is_nan() {
-            ctx.state.val = { ..ctx.state.val, width, height }
+            let (vw, vh) = desktop_view_size(width, height)
+            @mooncoder.log_debug(
+              "resize: 事件 \{width}x\{height} → 视口 \{vw}x\{vh}",
+            )
+            ctx.state.val = { ..ctx.state.val, width: vw, height: vh }
             // B: 拖动边框时 WM_SIZE 风暴 — 记录时间戳，present_if_dirty 节流
             ctx.resize_pending.val = true
             ctx.last_resize_ms.val = @mooncoder.js_now_ms()
             ctx.dirty.val = true
           }
+        }
         @platform.ScaleChanged =>
           ctx.state.val = { ..ctx.state.val, scale: event.scale() }
         @platform.Input(@primitives.TextInput(text~)) =>
@@ -9928,6 +8240,7 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
               ..ctx.state.val,
               sidebar_query: ctx.state.val.sidebar_query + text,
             }
+            ctx.sidebar_scroll.val = 0
             ctx.dirty.val = true
           } else if text != "\r" {
             if !ctx.state.val.input_focused {
@@ -9950,6 +8263,7 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
               ..ctx.state.val,
               sidebar_query: desktop_drop_last(ctx.state.val.sidebar_query),
             }
+            ctx.sidebar_scroll.val = 0
             ctx.dirty.val = true
           } else if ctx.state.val.input != "" || desktop_input_has_selection(ctx.state.val) {
             desktop_input_backspace(ctx)
@@ -10023,8 +8337,12 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
         @platform.Input(@primitives.PointerMoved(position~)) =>
           desktop_handle_pointer(ctx, 7, position, false)
         @platform.Input(
-          @primitives.PointerButtonPressed(position~, button=@primitives.Primary, ..),
-        ) => desktop_handle_pointer(ctx, 8, position, true)
+          @primitives.PointerButtonPressed(
+            position~,
+            button=@primitives.Primary,
+            modifiers~,
+          ),
+        ) => desktop_handle_pointer(ctx, 8, position, true, ctrl=modifiers.control())
         @platform.Input(
           @primitives.PointerButtonReleased(position~, button=@primitives.Primary, ..),
         ) => desktop_handle_pointer(ctx, 9, position, false)
@@ -10044,22 +8362,26 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             }
           } else if ctx.settings_open.val {
             ignore(desktop_settings_wheel(ctx, notches))
-          } else if ctx.sidebar_open.val && position.x() < SIDEBAR_W &&
-            position.y() > HEADER_H + TOOLBAR_H + 100.0 {
-            // 侧栏会话列表滚动（独立偏移，跳过条目数）
-            let list_top = HEADER_H + TOOLBAR_H + 120.0
-            let list_bottom = ctx.state.val.height - STATUS_H - 6.0
-            let visible_rows = ((list_bottom - list_top) / 44.0).to_int().clamp(min=1, max=200)
-            let max_side = (ctx.state.val.sessions.length() - visible_rows).clamp(min=0, max=10000)
-            ctx.sidebar_scroll.val = (ctx.sidebar_scroll.val + notches).clamp(min=0, max=max_side)
-            ctx.dirty.val = true
-          } else if position.y() > ctx.state.val.height - STATUS_H - desktop_input_height(ctx.state.val) - 8.0 &&
+          } else if ctx.sidebar_open.val &&
+            pt_in(ctx.layout.val.sidebar_list_rect, position) {
+            // 侧栏会话列表滚动：前推滚轮 = 往上看更早的会话（偏移减小），
+            // 与列表「顶部为起点」的坐标方向一致。
+            let max_side = ctx.layout.val.sidebar_scrollable
+            let next = (ctx.sidebar_scroll.val - notches).clamp(
+              min=0,
+              max=max_side,
+            )
+            if next != ctx.sidebar_scroll.val {
+              ctx.sidebar_scroll.val = next
+              ctx.dirty.val = true
+            }
+          } else if position.y() > ctx.state.val.height - STATUS_H - desktop_input_height_of(ctx) - 8.0 &&
             position.x() >= MARGIN + (if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }) &&
             position.x() < ctx.state.val.width - MARGIN - (if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }) {
             // 输入视口滚动（悬停优先）：指针在输入框容器内即滚动输入文本视口，
             // 无论是否聚焦（Bug：旧条件要求聚焦，悬停未聚焦时滚轮无效）。
             // 前推 = 看更早的行；无溢出内容时此分支为空操作（不抢 transcript）。
-            let total = desktop_split_lines(ctx.state.val.input).length()
+            let total = desktop_input_row_count(ctx)
             let visible = 6
             let max_view = if total > visible { total - visible } else { 0 }
             let new_view = (ctx.state.val.input_view_row - notches).clamp(min=0, max=max_view)
@@ -10088,7 +8410,7 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
           @primitives.KeyPressed(key=@primitives.PageUp, ..),
         ) =>
           if !ctx.settings_open.val {
-            let visible = ((ctx.state.val.height - STATUS_H - desktop_input_height(ctx.state.val) - 46.0) / LINE_HEIGHT).to_int().clamp(min=1, max=200)
+            let visible = ((ctx.state.val.height - STATUS_H - desktop_input_height_of(ctx) - 46.0) / LINE_HEIGHT).to_int().clamp(min=1, max=200)
             ctx.state.val = {
               ..ctx.state.val,
               scroll: (ctx.state.val.scroll + visible).clamp(min=0, max=100000),
@@ -10100,7 +8422,7 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
           @primitives.KeyPressed(key=@primitives.PageDown, ..),
         ) =>
           if !ctx.settings_open.val {
-            let visible = ((ctx.state.val.height - STATUS_H - desktop_input_height(ctx.state.val) - 46.0) / LINE_HEIGHT).to_int().clamp(min=1, max=200)
+            let visible = ((ctx.state.val.height - STATUS_H - desktop_input_height_of(ctx) - 46.0) / LINE_HEIGHT).to_int().clamp(min=1, max=200)
             ctx.state.val = {
               ..ctx.state.val,
               scroll: (ctx.state.val.scroll - visible).clamp(min=0, max=100000),
@@ -10189,6 +8511,7 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
               }
               @mooncoder.set_tool_cwd(wd2)
               ctx.workspace_path.val = wd2
+              ctx.workspace_browse_path.val = wd2
               desktop_refresh_workspace(ctx)
               desktop_refresh_ws_dirs(ctx)
               ctx.settings.val = { ..sd, notice: "工作目录已应用（保存设置后持久化）：\{wd2}" }
@@ -10199,7 +8522,17 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
           } else if ctx.state.val.sidebar_search_focus && ctx.sidebar_open.val {
             ctx.state.val = { ..ctx.state.val, sidebar_search_focus: false }
             ctx.dirty.val = true
-          } else if modifiers.shift() || modifiers.control() {
+          } else if modifiers.control() {
+            // 生成中 Ctrl+Enter = 插话：合并排队消息 + 当前输入，停止后立即发送。
+            if desktop_active_generating(ctx.state.val) &&
+              (ctx.state.val.input.trim() != "" ||
+                desktop_queue_active(ctx).length() > 0) {
+              desktop_interject_queue(ctx)
+            } else {
+              desktop_input_insert(ctx, "\n")
+            }
+            ctx.dirty.val = true
+          } else if modifiers.shift() {
             desktop_input_insert(ctx, "\n")
             ctx.dirty.val = true
           } else {
@@ -10213,6 +8546,9 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
           // then the workspace panel; only then exit.
           if ctx.delete_gen_pending.val >= 0 {
             ctx.delete_gen_pending.val = -1
+            ctx.dirty.val = true
+          } else if ctx.more_menu_open.val {
+            ctx.more_menu_open.val = false
             ctx.dirty.val = true
           } else if ctx.exit_confirm_open.val {
             ctx.exit_confirm_open.val = false
@@ -10293,14 +8629,15 @@ fn desktop_present_if_dirty(ctx : DesktopCtx) -> Unit {
   if ctx.dirty.val {
     // B: resize 风暴节流 — 拖动中最多 ~12fps 重建，静默 100ms 后补一帧
     if ctx.resize_pending.val && @mooncoder.js_now_ms() - ctx.last_resize_ms.val < 100.0 {
-      ignore(ctx.host.wake())
+      mc_ui_wake()
       return
     }
     ctx.resize_pending.val = false
     match ctx.host.window_metrics(ctx.window) {
       Ok((w, h, s)) => {
         if w > 0.0 && h > 0.0 {
-          ctx.state.val = { ..ctx.state.val, width: w, height: h, scale: s }
+          let (vw, vh) = desktop_view_size(w, h)
+          ctx.state.val = { ..ctx.state.val, width: vw, height: vh, scale: s }
           desktop_clamp_scroll(ctx)
           desktop_present(ctx)
         }
@@ -10347,13 +8684,41 @@ fn desktop_present_if_dirty(ctx : DesktopCtx) -> Unit {
               }
             }
           }
+        } else if ctx.state.val.sidebar_search_focus && ctx.sidebar_open.val {
+          // 侧栏搜索框：IME 候选窗跟随搜索框光标（原先缺失 → 候选窗飘到
+          // 上次输入框位置 / 窗口左上角）。
+          let sr = ctx.layout.val.sidebar_search_rect
+          if sr.size().width() > 0.0 {
+            let stext = ctx.state.val.sidebar_query
+            let cx = (sr.left() + 10.0 + desktop_text_width(stext, SMALL_SIZE) + 1.0)
+              .clamp(min=sr.left() + 10.0, max=sr.right() - 4.0)
+            let cy = sr.top() + 7.0
+            ignore(
+              ctx.host.set_text_composition_caret(
+                ctx.window,
+                desktop_rect(cx, cy, 1.0, 18.0),
+              ),
+            )
+            let hwnd = g_desktop_hwnd.val
+            if hwnd != 0L {
+              let px = (cx * ctx.state.val.scale).to_int()
+              let py = ((cy + 18.0) * ctx.state.val.scale).to_int()
+              let rc = desktop_ime_set_caret(hwnd, px, py)
+              if !ctx.ime_logged.val {
+                ctx.ime_logged.val = true
+                @mooncoder.log_append("sidebar ime_set_caret 返回 \{rc}")
+              }
+            }
+          }
         } else if ctx.state.val.input_focused {
           let ir = ctx.layout.val.input_rect
-          let ilines = desktop_split_lines(ctx.state.val.input)
-          let (ci, ccol) = desktop_caret_loc(ctx.state.val.input, ctx.state.val.input_caret)
-          let cline = ilines[ci]
+          let irows = desktop_input_rows(ctx)
+          let (ci, ccol) = desktop_input_caret_loc(irows, ctx.state.val.input_caret)
+          let cline = irows[ci].0
+          let att_row_h = if ctx.state.val.attachments.length() > 0 { 30.0 } else { 0.0 }
+          let vis_row = (ci - ctx.state.val.input_view_row).clamp(min=0, max=5)
           let cx = ir.left() + 12.0 + desktop_line_prefix_width(cline, ccol, FONT_SIZE, ctx.state.val.input.length() <= 4000)
-          let cy_phys = ir.top() + 36.0 + ci.to_double() * LINE_HEIGHT
+          let cy_phys = ir.top() + 36.0 + att_row_h + vis_row.to_double() * LINE_HEIGHT
           match @primitives.Rect::new(cx, cy_phys + 2.0, 2.0, LINE_HEIGHT) {
             Ok(caret) => ignore(ctx.host.set_text_composition_caret(ctx.window, caret))
             Err(_) => ()
@@ -10419,7 +8784,7 @@ impl @external_loop_integration.ExternalEventLoop for GpuiLoop with fn poll(
   self.ctx.poll_count.val = self.ctx.poll_count.val + 1
   let pc = self.ctx.poll_count.val
   if pc <= 10 || pc % 100 == 0 {
-    @mooncoder.log_append("poll #\{pc}")
+    @mooncoder.log_debug("poll #\{pc}")
   }
   match self.ctx.host.dispatch(timeout.unwrap_or(default_timeout)) {
     Err(e) => {
@@ -10448,27 +8813,25 @@ impl @external_loop_integration.ExternalEventLoop for GpuiLoop with fn poll(
           }
           kinds.write_string(desc + " ")
         }
-        @mooncoder.log_append("dispatch #\{pc} events=\{events.length()}: \{kinds}")
+        @mooncoder.log_debug("dispatch #\{pc} events=\{events.length()}: \{kinds}")
       }
       desktop_handle_events(self.ctx, events)
     }
   }
+  // 生成结束后自动发送该会话队列里的下一条消息。
+  desktop_maybe_flush_queue(self.ctx)
   desktop_present_if_dirty(self.ctx)
 }
 
 ///|
 impl @external_loop_integration.ExternalEventLoop for GpuiLoop with fn get_wakeup_callback_for_foreign_thread(
-  self,
+  _self,
 ) {
   // Called from the async runtime's dedicated waiting thread.
-  // Host::wake is thread-safe (SRWLock-protected PostThreadMessageW).
-  // The closure must be capture-free, hence the global.
-  () => {
-    match g_wake_host.val {
-      Some(host) => ignore(host.wake())
-      None => ()
-    }
-  }
+  // 契约（external_loop.mbt）：回调只能直接调 C FFI，且 FFI 内不得做任何
+  // MoonBit 引用计数。这里唯一做的事是 PostThreadMessageW(WM_NULL)：
+  // 不读全局、不取 Host、不构造 Result（审计 P1-1）。
+  () => mc_ui_wake()
 }
 
 ///|
@@ -10481,18 +8844,40 @@ impl @external_loop_integration.ExternalEventLoop for GpuiLoop with fn terminate
 
 ///|
 async fn main {
+  let exe_dir = desktop_exe_dir()
+  // 审计 P2-3：日志默认落 exe 旁（不可写时回落 %LOCALAPPDATA%\mooncoder），
+  // 用户侧出事才有现场可查。必须在其它 log_append 之前初始化。
+  @mooncoder.log_init(exe_dir)
+  // 审计 P3：崩溃处理器要在任何窗口 / 异步任务之前装好，否则早期崩溃
+  // （比如 Host::start 失败）就没有现场。
+  @mooncoder.crash_install()
   @mooncoder.log_append("=== main 开始 ===")
   let host = desktop_required(@native.Host::start())
   @mooncoder.log_append("host started")
-  let window = desktop_required(host.create_window(1180, 780, "mooncoder desktop"))
+  // 调试钩子：MOONCODER_WINDOW_SIZE=1180x560 指定初始窗口尺寸（默认 1180x780），
+  // 用于在小窗口下核对设置正文滚动等布局。不设置时行为不变。
+  let mut win_w = 1180
+  let mut win_h = 780
+  let size_env = @mooncoder.js_env_get("MOONCODER_WINDOW_SIZE")
+  if size_env != "" {
+    // "1180x560" → [1180, 560]（复用任务表单的数字扫描，支持 x / X / 逗号分隔）
+    let nums = desktop_tasks_scan_ints(size_env)
+    if nums.length() > 0 {
+      win_w = nums[0].clamp(min=480, max=10000)
+    }
+    if nums.length() > 1 {
+      win_h = nums[1].clamp(min=360, max=10000)
+    }
+    @mooncoder.log_append("调试: 初始窗口 \{win_w}x\{win_h}")
+  }
+  let window = desktop_required(
+    host.create_window(win_w, win_h, "mooncoder desktop"),
+  )
   let (width, height, scale) = desktop_required(host.window_metrics(window))
   @mooncoder.log_append("window created \{width}x\{height} scale=\{scale}")
-  let exe_dir = desktop_exe_dir()
   // 会话文件放 exe 旁（兼容旧 dist 路径）；中文目录同样可读写
   let sessions_beside = exe_dir + "\\mooncoder-sessions.json"
-  if @mooncoder.js_path_exists(sessions_beside) || !@mooncoder.js_path_exists("D:\\mooncoder\\dist\\mooncoder-sessions.json") {
-    g_sessions_path.val = sessions_beside
-  }
+  g_sessions_path.val = sessions_beside
   g_sessions_write_path.val = sessions_beside
   let prefs = desktop_load_ui(exe_dir)
   let key = if prefs.api_key != "" {
@@ -10565,18 +8950,18 @@ async fn main {
     hover_pos: Ref((@primitives.Point::new(0.0, 0.0).unwrap(), false)),
     dropdown_open: Ref(false),
     scroll_drag: Ref(None),
-    wrap_cache: Ref(Map::new()),
+    wrap_cache: Ref(Map([])),
     cursor_kind: Ref(-1),
     sidebar_open: Ref(true),
     workspace_open: Ref(false),
     workspace_files: Ref([]),
     workspace_path: Ref(if cwd_env == "" { "." } else { cwd_env }),
+    workspace_browse_path: Ref(if cwd_env == "" { "." } else { cwd_env }),
     workspace_dirs: Ref([]),
     panel_open: Ref(0),
     settings_open: Ref(false),
     settings: Ref(desktop_settings_draft(prefs)),
     plugins: Ref([]),
-    plugin_notice: Ref(""),
     help_open: Ref(false),
     tasks_open: Ref(false),
     tasks: Ref([]),
@@ -10590,22 +8975,30 @@ async fn main {
     tasks_dd: Ref(-1),
     tasks_search_focus: Ref(false),
     tasks_last_check: Ref(0.0),
+    more_menu_open: Ref(false),
     last_timer_sec: Ref(-1),
     last_wake_ms: Ref(0.0),
     poll_count: Ref(0),
     pending_confirm: Ref(None),
-    session_allow: Ref(Map::new()),
+    confirm_lock: Ref(false),
+    session_allow: Ref(Map([])),
     exit_confirm_open: Ref(false),
     resize_pending: Ref(false),
     last_resize_ms: Ref(0.0),
     err_dumped: Ref(false),
+    present_busy_seen: Ref(0),
+    present_busy_last_ms: Ref(0.0),
     ime_logged: Ref(false),
     blink_phase: Ref(-1),
     input_drag: Ref(false),
     msg_drag: Ref(false),
     sidebar_scroll: Ref(0),
+    sidebar_scroll_drag: Ref(None),
+    sidebar_collapsed: Ref(Map([])),
+    session_queue: Ref([]),
     last_session_save: Ref(0.0),
     settings_drag: Ref(false),
+    settings_scroll: Ref(0.0),
     delete_gen_pending: Ref(-1),
     input_scroll_grab: Ref(None),
     desktop_bg_hint_shown: Ref(false),
@@ -10622,6 +9015,9 @@ async fn main {
     // list_dir、插件扫描与工作区面板保持一致。
     @mooncoder.set_tool_cwd(ctx.workspace_path.val)
   }
+  // 工作区面板默认浏览代理工作区根目录。
+  ctx.workspace_browse_path.val = ctx.workspace_path.val
+  desktop_refresh_workspace(ctx)
   // 诊断日志：工作区最终取值与列目录来源（排查「列出盘符根目录」问题）。
   let ws_listing = @mooncoder.list_dir_public(ctx.workspace_path.val)
   @mooncoder.log_append(
@@ -10632,10 +9028,40 @@ async fn main {
   )
   // 发现插件并把启用的插件工具注入核心工具表
   desktop_reload_plugins(ctx)
+  // 调试钩子：MOONCODER_OPEN_SETTINGS=5 或 5@120 启动即打开设置分区（可选指定
+  // 正文滚动像素），用于截图核对布局。不设置时完全不生效。
+  let open_settings_env = @mooncoder.js_env_get("MOONCODER_OPEN_SETTINGS")
+  if open_settings_env != "" {
+    let at = match open_settings_env.find("@") {
+      Some(i) => i
+      None => open_settings_env.length()
+    }
+    let sec_parts = desktop_tasks_scan_ints(open_settings_env[:at].to_owned())
+    let sec = if sec_parts.length() > 0 {
+      sec_parts[0].clamp(min=0, max=6)
+    } else {
+      0
+    }
+    let scroll_px = if at < open_settings_env.length() {
+      let tail = desktop_tasks_scan_ints(
+        open_settings_env[at + 1:].to_owned(),
+      )
+      if tail.length() > 0 {
+        tail[0].to_double()
+      } else {
+        0.0
+      }
+    } else {
+      0.0
+    }
+    desktop_open_settings_at(ctx, sec)
+    ctx.settings_scroll.val = scroll_px.clamp(min=0.0, max=100000.0)
+    @mooncoder.log_append("调试: 打开设置分区 \{sec}（scroll=\{scroll_px}）")
+  }
   // Register the external event loop before any real async work starts,
   // as required by moonbitlang/core/async.
   let loop_impl = GpuiLoop::{ ctx }
-  g_wake_host.val = Some(host)
+  mc_ui_bind_wake()
   @async.set_external_event_loop(loop_impl)
   // 工作区跟随会话：启动时恢复激活会话绑定的工作区。
   desktop_apply_session_workdir(ctx, ctx.state.val.active_session)
@@ -10644,6 +9070,8 @@ async fn main {
   // into this group from the Enter key handler and stream on the main thread.
   @async.with_task_group(tg => {
     ctx.tg = Some(tg)
+    // 启动外部平台集成（设置 → 集成，凭据来自 mooncoder-ui.json）
+    desktop_restart_integrations(ctx)
     while !ctx.done.val && host.state() != @native.Stopped {
       @async.sleep(16)
     }

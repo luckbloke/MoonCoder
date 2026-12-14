@@ -13,7 +13,6 @@ extern "C" fn c_bind(s : Int64, addr : FixedArray[Byte], len : Int) -> Int = "bi
 
 extern "C" fn c_listen(s : Int64, backlog : Int) -> Int = "listen"
 
-#borrow(addr)
 #borrow(addr, len)
 extern "C" fn c_accept(s : Int64, addr : FixedArray[Byte], len : FixedArray[Byte]) -> Int64 = "accept"
 
@@ -46,7 +45,7 @@ fn handle_json_rpc_sync(cfg : Config, body : String) -> String {
       result.set("capabilities", @json.Json::object(caps))
       let info : Map[String, @json.Json] = Map([])
       info.set("name", @json.Json::string("mooncoder"))
-      info.set("version", @json.Json::string("0.1.0"))
+      info.set("version", @json.Json::string(app_version))
       result.set("serverInfo", @json.Json::object(info))
       json_rpc_result(id, @json.Json::object(result))
     }
@@ -76,16 +75,30 @@ fn handle_json_rpc_sync(cfg : Config, body : String) -> String {
   }
 }
 
-/// Send the whole buffer over the socket.
+/// Send the whole buffer over the socket, retrying partial sends.
 fn ws_send_all(s : Int64, data : Bytes) -> Unit {
   let buf = data.to_fixedarray()
-  if buf.length() > 0 {
-    let _ = c_send(s, buf, buf.length(), 0)
+  let mut off = 0
+  while off < buf.length() {
+    let rem = buf.length() - off
+    let chunk : FixedArray[Byte] = FixedArray::make(rem, b'\x00')
+    for i = 0; i < rem; i = i + 1 {
+      chunk[i] = buf[off + i]
+    }
+    let n = c_send(s, chunk, rem, 0)
+    if n <= 0 {
+      break
+    }
+    off += n
   }
 }
 
+///|
+const WS_MAX_HEADER_BYTES : Int = 64 * 1024
+const WS_MAX_BODY_BYTES : Int = 8 * 1024 * 1024
+
 /// Handle one connection: read headers + body, route, respond.
-fn ws_handle_conn(cfg : Config, conn : Int64) -> Unit {
+fn ws_handle_conn(cfg : Config, conn : Int64, token : String) -> Unit {
   let acc : Array[Byte] = []
   // read headers
   let mut header_end = -1
@@ -98,6 +111,10 @@ fn ws_handle_conn(cfg : Config, conn : Int64) -> Unit {
     }
     for i in 0..<n {
       acc.push(buf[i])
+    }
+    if acc.length() > WS_MAX_HEADER_BYTES {
+      let _ = c_closesocket(conn)
+      return
     }
     // search for \r\n\r\n
     let len = acc.length()
@@ -121,10 +138,14 @@ fn ws_handle_conn(cfg : Config, conn : Int64) -> Unit {
   for line in head.split("\r\n") {
     let lower = line.to_owned().to_string().to_lower()
     if lower.has_prefix("content-length:") {
-      content_length = try @string.parse_int(lower.substring(start=15).trim().to_owned()) catch {
+      content_length = try @string.parse_int(lower[15:].to_owned().trim().to_owned()) catch {
         _ => 0
       }
     }
+  }
+  if content_length < 0 || content_length > WS_MAX_BODY_BYTES {
+    let _ = c_closesocket(conn)
+    return
   }
   // read body
   while acc.length() < header_end + content_length {
@@ -158,6 +179,14 @@ fn ws_handle_conn(cfg : Config, conn : Int64) -> Unit {
         part += 1
       }
     }
+  }
+  if path != "/health" && !request_authorized(head, token) {
+    let payload = @utf8.encode("{\"error\":\"未授权：缺少或错误的 service token（见启动输出 / .service_token）\"}")
+    let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: \{payload.length()}\r\nConnection: close\r\n\r\n"
+    ws_send_all(conn, @utf8.encode(resp))
+    ws_send_all(conn, payload)
+    let _ = c_closesocket(conn)
+    return
   }
   let response_body = if path == "/health" {
     "{\"status\":\"ok\",\"name\":\"mooncoder\"}"
@@ -199,13 +228,14 @@ pub fn serve_sync(cfg : Config, port : Int) -> Unit {
     return
   }
   let _ = c_listen(sock, 16)
-  println("mooncoder service 监听 http://127.0.0.1:\{port} （JSON-RPC: initialize / tools/list / tools/call / chat；GET /health）")
+  let token = service_token_init()
+  println("mooncoder service 监听 http://127.0.0.1:\{port} （JSON-RPC: initialize / tools/list / tools/call / chat；GET /health 免鉴权）")
   while true {
     let addr_out : FixedArray[Byte] = FixedArray::make(16, b'\x00')
     let len_out : FixedArray[Byte] = FixedArray::make(4, b'\x10')
     let conn = c_accept(sock, addr_out, len_out)
     if conn != -1L {
-      ws_handle_conn(cfg, conn)
+      ws_handle_conn(cfg, conn, token)
     }
   }
 }

@@ -1,4 +1,27 @@
-﻿// The agent loop: talk to the provider, execute tool calls, iterate.
+// The agent loop: talk to the provider, execute tool calls, iterate.
+
+/// 单次请求默认允许的最大工具轮次（桌面设置可覆盖）。
+pub const DEFAULT_MAX_TOOL_ROUNDS : Int = 24
+
+/// 规划阶段默认允许的最大调研轮次（桌面设置可覆盖）。
+pub const DEFAULT_PLANNER_TOOL_ROUNDS : Int = 8
+
+/// 工具轮次耗尽时的统一错误文案。
+fn tool_round_limit_message(rounds : Int) -> String {
+  "达到最大工具轮次（\{rounds} 轮）仍未得到最终回答"
+}
+
+/// 轮次耗尽后收尾请求使用的 system 提示（禁用工具、要求直接产出结果）。
+fn tool_limit_final_system(system : String, rounds : Int) -> String {
+  system +
+  "\n\n已达到工具调用轮次上限（\{rounds} 轮），本轮禁止再调用工具。" +
+  "请基于已经获得的工具结果直接给出最终回答；如果是规划任务，直接输出编号计划与 JSON 任务清单，不要再继续调研。"
+}
+
+/// 从响应里取最终文本内容（忽略 tool_calls）。
+fn final_content_of(resp_text : String) -> String {
+  choice_string(first_choice_message(parse_json_or(resp_text)), "content")
+}
 
 let system_prompt : String =
   #|你是 mooncoder，一个运行在用户 Windows 机器上的编码 agent。
@@ -161,7 +184,7 @@ pub fn selftest() -> Unit {
   println("[selftest] env_get(DEEPSEEK_API_KEY) = " + key_state)
   println("[selftest] path_exists(moon.mod) = " + (if js_path_exists("moon.mod") { "true" } else { "false" }))
   println("[selftest] read_file(moon.mod) 前 80 字符:")
-  println("  " + js_read_file("moon.mod").replace(old="\n", new=" | ").substring(start=0, end=80))
+  println("  " + js_read_file("moon.mod").replace(old="\n", new=" | ")[0:80].to_owned())
   println("[selftest] list_dir(.) 前 3 行:")
   let listing = js_list_dir(".")
   let mut n = 0
@@ -175,6 +198,9 @@ pub fn selftest() -> Unit {
   println("[selftest] run_command(echo hello): " + js_run_command("echo hello").trim().to_owned())
   let ok = execute_tool(ToolCall::make("t1", "path_exists", "{\"path\":\"moon.mod\"}"))
   println("[selftest] execute_tool(path_exists moon.mod) = " + ok)
+  // 崩溃现场链路：能写出 dump 说明 dbghelp 可用、日志目录可写（审计 P3）
+  crash_install()
+  println("[selftest] crash dump 可用 = " + (if crash_selftest() { "true" } else { "false" }))
   println("[selftest] 全部通过")
 }
 
@@ -210,19 +236,19 @@ pub async fn run_once_stream_with_callback(
   on_tool~ : (String, String) -> Unit = default_on_tool,
   on_tool_result~ : (String) -> Unit = default_on_tool_result,
   on_done~ : (Result[String, String]) -> Unit,
-  confirm~ : async (String, String) -> Bool = async fn(_, _) { true },
+  confirm~ : async (String, String) -> Bool = fn(_, _) { true },
   dangerous~ : Array[String] = ["run_command", "write_file"],
   system~ : String = system_prompt,
   should_stop~ : () -> Bool = fn() { false },
   on_retry~ : (Int, Int) -> Unit = fn(_, _) {},
   image_paths~ : Array[String] = [],
   workdir~ : String = "",
+  max_rounds~ : Int = DEFAULT_MAX_TOOL_ROUNDS,
+  allowed_tools~ : Array[String] = [],
+  sandbox_paths~ : Bool = false,
 ) -> Unit {
-  // 工作区跟随会话：把本任务绑定的目录设为工具 cwd。各会话可能并行生成，
-  // 因此每轮/每次工具调用前都会重置（见下方与 agent_step_async）。
-  if workdir != "" {
-    set_tool_cwd(workdir)
-  }
+  // 工作区跟随会话：workdir 逐级显式传给工具（execute_tool_async / run_command），
+  // 不再改写进程级 tool_cwd —— 并行执行者会互相覆盖全局状态。
   log_append("=== 提交: model=\{cfg.model} prompt \{prompt.length()} 字符 (system=\{system.length()}) image_paths=\{image_paths.length()} cwd=\{workdir} ===")
   // 停止优先：用户已点「停止」时不再发起任何请求，直接以空内容结束。
   if should_stop() {
@@ -270,21 +296,23 @@ pub async fn run_once_stream_with_callback(
   }
   let working : Array[Msg] = messages.copy()
   let mut round = 0
+  // 轮次上限：max_rounds <= 0 表示不限制（直到模型给出最终回答或用户停止）
+  let unlimited = max_rounds <= 0
+  let round_cap = if unlimited { 2147483647 } else { max_rounds.clamp(min=1, max=200) }
   let mut tools_on = true
   // 降级标志：请求失败按错误特征逐级降级（仅影响当前请求）
   let mut flatten_history = false // 工具不支持 → 历史改写为纯文本
   let mut system_simplified = false // system 位置不合规 → 去掉环境附加段重试
   let mut transient_retries = 0 // 瞬时错误（网络抖动 / 上游中断）重试计数
-  let mut result : Result[String, String] = Err("达到最大工具轮次仍未得到最终回答")
+  let mut result : Result[String, String] = Err(
+    if unlimited { "请求未完成" } else { tool_round_limit_message(round_cap) },
+  )
   let mut finished = false
   let backoff_ms = fn(n : Int) -> Int {
     1000 * (1 << (n - 1)) // 1s / 2s / 4s
   }
-  while !finished && round < 16 {
+  while !finished && round < round_cap {
     round = round + 1
-    if workdir != "" {
-      set_tool_cwd(workdir)
-    }
     log_append("round \{round} 开始 (working=\{working.length()} 条消息, tools=\{tools_on}, flatten=\{flatten_history})")
     let req_system = if tools_on {
       system
@@ -297,7 +325,7 @@ pub async fn run_once_stream_with_callback(
     } else {
       working
     }
-    let resp_text = try native_http_post_stream(cfg, encode_request(cfg, effective_messages, system=req_system, tools=tools_on, env_append=!system_simplified), on_delta~, on_reasoning~, should_stop~) catch {
+    let resp_text = try native_http_post_stream(cfg, encode_request(cfg, effective_messages, system=req_system, tools=tools_on, env_append=!system_simplified, allowed_tools~), on_delta~, on_reasoning~, should_stop~) catch {
       e => {
         log_append("round \{round} 网络错误: \{e}")
         "网络错误: \{e}"
@@ -326,6 +354,8 @@ pub async fn run_once_stream_with_callback(
         confirm~,
         dangerous~,
         workdir~,
+        allowed_tools~,
+        sandbox_paths~,
       ) catch {
         e => {
           log_append("round \{round} 工具执行异常: \{e}")
@@ -381,6 +411,45 @@ pub async fn run_once_stream_with_callback(
       finished = true
     }
   }
+  // 工具轮次耗尽：再发一次「禁用工具」的收尾请求，让模型基于已收集到的
+  // 工具结果直接给出最终回答/计划，而不是把整个任务判为失败。
+  if !finished && !should_stop() {
+    log_append("达到工具轮次上限 \{round_cap}，尝试无工具收尾")
+    let final_system = tool_limit_final_system(system, round_cap)
+    let final_messages = flatten_history_to_text(working)
+    let final_body = encode_request(
+      cfg,
+      final_messages,
+      system=final_system,
+      tools=false,
+      env_append=!system_simplified,
+      allowed_tools~,
+    )
+    let resp_text = try native_http_post_stream(
+      cfg,
+      final_body,
+      on_delta~,
+      on_reasoning~,
+      should_stop~,
+    ) catch {
+      e => {
+        log_append("无工具收尾网络错误: \{e}")
+        "网络错误: \{e}"
+      }
+    }
+    let content = choice_string(first_choice_message(parse_json_or(resp_text)), "content")
+    if should_stop() {
+      log_append("stop 检查点(收尾)：保留 \{content.length()} 字符已收内容")
+      result = Ok(content)
+      finished = true
+    } else if content.trim() != "" {
+      log_append("无工具收尾成功 (\{content.length()} 字符)")
+      result = Ok(content)
+      finished = true
+    } else {
+      log_append("无工具收尾未返回内容，保留轮次上限错误")
+    }
+  }
   let done_desc = match result {
     Ok(r) => "成功(\{r.length()} 字符)"
     Err(e) => "失败: \{e}"
@@ -402,11 +471,9 @@ pub async fn run_chat_stream_with_callback(
   should_stop~ : () -> Bool = fn() { false },
   image_paths~ : Array[String] = [],
   workdir~ : String = "",
+  on_retry~ : (Int, Int) -> Unit = fn(_, _) {},
 ) -> Unit {
-  if workdir != "" {
-    set_tool_cwd(workdir)
-  }
-  log_append("=== 轻量对话: model=\{cfg.model} prompt \{prompt.length()} 字符 ===")
+  log_append("=== 轻量对话: model=\{cfg.model} prompt \{prompt.length()} 字符 cwd=\{workdir} ===")
   // 停止优先：用户已点「停止」时不再发起请求。
   if should_stop() {
     log_append("轻量对话提交前已请求停止，跳过请求")
@@ -450,8 +517,10 @@ pub async fn run_chat_stream_with_callback(
   let mut failed = false
   let resp_text = try native_http_post_stream(cfg, body, on_delta~, on_reasoning~, should_stop~) catch {
     e => {
-      // 与工具路径一致：瞬时网络故障自动重试一次
+      // 与工具路径一致：瞬时网络故障自动重试一次；先通知 UI 清空已收内容，
+      // 避免重放后出现重复段落（审计 P1-6）。
       log_append("轻量对话网络错误(首次): \{e}")
+      on_retry(1, 1)
       @async.sleep(1000)
       try native_http_post_stream(cfg, body, on_delta~, on_reasoning~, should_stop~) catch {
         e2 => {
@@ -496,14 +565,16 @@ pub async fn run_chat_stream_with_callback(
 /// and the assistant turn is echoed back with its tool_calls (as required by
 /// OpenAI-compatible providers for follow-up tool results).
 async fn agent_step_async(
-  cfg : Config,
+  _cfg : Config,
   working : Array[Msg],
   resp_text : String,
   on_tool~ : (String, String) -> Unit = default_on_tool,
   on_tool_result~ : (String) -> Unit = default_on_tool_result,
-  confirm~ : async (String, String) -> Bool = async fn(_, _) { true },
+  confirm~ : async (String, String) -> Bool = fn(_, _) { true },
   dangerous~ : Array[String] = ["run_command", "write_file"],
   workdir~ : String = "",
+  allowed_tools~ : Array[String] = [],
+  sandbox_paths~ : Bool = false,
 ) -> Result[StepResult, String] raise {
   let parsed = parse_json_or(resp_text)
   match err_message(parsed) {
@@ -540,10 +611,7 @@ async fn agent_step_async(
   for tc in tool_calls {
     on_tool(tc.name, tc.arguments)
     log_append("工具执行中: \{tc.name}")
-    if workdir != "" {
-      set_tool_cwd(workdir)
-    }
-    let result = execute_tool_async(tc, confirm~, dangerous~)
+    let result = execute_tool_async(tc, confirm~, dangerous~, workdir~, allowed_tools~, sandbox_paths~)
     log_append("工具结果: \{tc.name} (\{result.length()} 字符)")
     on_tool_result(result)
     working.push(Msg::ToolResult(tc.id, tc.name, result))
@@ -553,7 +621,7 @@ async fn agent_step_async(
 
 /// Interactive REPL (async native HTTP).
 pub async fn run_repl_async(cfg : Config) -> Unit {
-  println("mooncoder v0.1.0 (MoonBit 重写的 DeepSeek Harness)")
+  println("mooncoder v\{app_version} (MoonBit 重写的 DeepSeek Harness)")
   println("输入消息与 agent 对话，/exit 退出。")
   let history : Array[Msg] = [Msg::System(system_prompt)]
   let mut empty_reads = 0
@@ -587,7 +655,7 @@ pub async fn run_repl_async(cfg : Config) -> Unit {
 }
 
 /// Result of processing one provider response.
-enum StepResult {
+priv enum StepResult {
   /// tool calls executed; continue the loop
   Continue
   Final(String)
@@ -596,7 +664,7 @@ enum StepResult {
 /// Parse one provider response, execute tool calls, update `working`.
 /// Returns `Final(reply)` when no tool calls were issued.
 fn agent_step(
-  cfg : Config,
+  _cfg : Config,
   working : Array[Msg],
   resp_text : String,
   on_tool~ : (String, String) -> Unit = default_on_tool,
@@ -657,11 +725,11 @@ async fn agent_loop_native(
 ) -> Result[String, String] {
   let working : Array[Msg] = messages.copy()
   let mut round = 0
-  let max_rounds = 16
+  let max_rounds = DEFAULT_MAX_TOOL_ROUNDS
   while round < max_rounds {
     round = round + 1
     let resp_text = try native_http_post(cfg, encode_request(cfg, working)) catch {
-      e => {
+      _ => {
         // 网络类瞬时故障自动重试一次（间隔 1s）
         @async.sleep(1000)
         try native_http_post(cfg, encode_request(cfg, working)) catch {
@@ -675,7 +743,22 @@ async fn agent_loop_native(
       Ok(Continue) => ()
     }
   }
-  Err("达到最大工具轮次仍未得到最终回答")
+  // 轮次耗尽：无工具收尾一次（与原 loop 共用 system_prompt）。
+  let final_body = encode_request(
+    cfg,
+    flatten_history_to_text(working),
+    system=tool_limit_final_system(system_prompt, max_rounds),
+    tools=false,
+  )
+  let resp_text = try native_http_post(cfg, final_body) catch {
+    _ => return Err(tool_round_limit_message(max_rounds))
+  }
+  let content = final_content_of(resp_text)
+  if content.trim() != "" {
+    Ok(content)
+  } else {
+    Err(tool_round_limit_message(max_rounds))
+  }
 }
 
 /// Streaming loop: content deltas print live; tool rounds print as usual.
@@ -685,7 +768,7 @@ async fn agent_loop_stream(
 ) -> Result[String, String] {
   let working : Array[Msg] = messages.copy()
   let mut round = 0
-  let max_rounds = 16
+  let max_rounds = DEFAULT_MAX_TOOL_ROUNDS
   while round < max_rounds {
     round = round + 1
     let resp_text = try native_http_post_stream(cfg, encode_request(cfg, working), on_delta=fn(s) {
@@ -700,13 +783,30 @@ async fn agent_loop_stream(
       Ok(Continue) => ()
     }
   }
-  Err("达到最大工具轮次仍未得到最终回答")
+  let final_body = encode_request(
+    cfg,
+    flatten_history_to_text(working),
+    system=tool_limit_final_system(system_prompt, max_rounds),
+    tools=false,
+  )
+  let resp_text = try native_http_post_stream(cfg, final_body, on_delta=fn(s) {
+    print_str(s)
+  }) catch {
+    _ => return Err(tool_round_limit_message(max_rounds))
+  }
+  println("")
+  let content = final_content_of(resp_text)
+  if content.trim() != "" {
+    Ok(content)
+  } else {
+    Err(tool_round_limit_message(max_rounds))
+  }
 }
 
 fn agent_loop_sync(cfg : Config, messages : Array[Msg]) -> Result[String, String] {
   let working : Array[Msg] = messages.copy()
   let mut round = 0
-  let max_rounds = 16
+  let max_rounds = DEFAULT_MAX_TOOL_ROUNDS
   while round < max_rounds {
     round = round + 1
     let resp_text = curl_post(cfg, encode_request(cfg, working))
@@ -716,7 +816,19 @@ fn agent_loop_sync(cfg : Config, messages : Array[Msg]) -> Result[String, String
       Ok(Continue) => ()
     }
   }
-  Err("达到最大工具轮次仍未得到最终回答")
+  let final_body = encode_request(
+    cfg,
+    flatten_history_to_text(working),
+    system=tool_limit_final_system(system_prompt, max_rounds),
+    tools=false,
+  )
+  let resp_text = curl_post(cfg, final_body)
+  let content = final_content_of(resp_text)
+  if content.trim() != "" {
+    Ok(content)
+  } else {
+    Err(tool_round_limit_message(max_rounds))
+  }
 }
 
 pub fn encode_request(
@@ -725,6 +837,7 @@ pub fn encode_request(
   system~ : String = system_prompt,
   tools~ : Bool = true,
   env_append~ : Bool = true,
+  allowed_tools~ : Array[String] = [],
 ) -> String {
   let cwd = tool_cwd()
   let env_content =
@@ -739,11 +852,11 @@ pub fn encode_request(
     system
   }
   let head =
-    "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
+    "{\"model\":" + json_escape(cfg.model) + ",\"messages\":[" +
     "{\"role\":\"system\",\"content\":" + json_escape(merged_system) + "}," +
     encode_message_items(messages)
   if tools {
-    head + "],\"tools\":" + encode_tools(builtin_tools()) + "}"
+    head + "],\"tools\":" + encode_tools_allowed(allowed_tools) + "}"
   } else {
     head + "]}"
   }
@@ -751,7 +864,7 @@ pub fn encode_request(
 
 ///| 编码自测样例历史（含工具轮），供外部编码验证使用。
 /// 多模态自测：读图片 → base64 → UserMultimodal → encode_messages 输出检查。
-pub async fn multimodal_selftest(path : String) -> Unit {
+pub fn multimodal_selftest(path : String) -> Unit {
   let size = js_path_size(path)
   println("[M1] 图片大小=\{size} 字节")
   match js_read_file_bytes(path) {
@@ -902,7 +1015,7 @@ fn encode_chat_request(
 ) -> String {
   let buf = StringBuilder()
   buf.write_string(
-    "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
+    "{\"model\":" + json_escape(cfg.model) + ",\"messages\":[" +
     "{\"role\":\"system\",\"content\":" + json_escape(system) + "}",
   )
   for m in history {
@@ -938,7 +1051,7 @@ fn encode_chat_request_multimodal(
 ) -> String {
   let buf = StringBuilder()
   buf.write_string(
-    "{\"model\":\"" + cfg.model + "\",\"messages\":[" +
+    "{\"model\":" + json_escape(cfg.model) + ",\"messages\":[" +
     "{\"role\":\"system\",\"content\":" + json_escape(system) + "}",
   )
   for m in history {
@@ -977,7 +1090,7 @@ fn encode_chat_request_multimodal(
 /// assembles the final array and prepends system entries).
 fn encode_message_items(messages : Array[Msg]) -> String {
   let buf = StringBuilder()
-  var first = true
+  let mut first = true
   for m in messages {
     if m is Msg::System(_) {
       continue
@@ -995,7 +1108,7 @@ fn encode_message_items(messages : Array[Msg]) -> String {
         mb.write_string("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":")
         mb.write_string(json_escape(s))
         mb.write_string("}")
-        for i2, img in images {
+        for img in images {
           let (mime, b64) = img
           mb.write_string(
             ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:" +
@@ -1169,12 +1282,12 @@ fn str_field(o : Map[String, @json.Json], key : String) -> String {
 fn strip_wrap_quotes(s : String) -> String {
   let mut t = s.trim().to_owned()
   while t.length() >= 2 && t.has_prefix("\"") && t.has_suffix("\"") {
-    t = t.substring(start=1, end=t.length() - 1).trim().to_owned()
+    t = t[1:t.length() - 1].to_owned().trim().to_owned()
   }
   t
 }
 
 ///| 诊断辅助：直接调用 Office 提取实现（encdebug 自测用）。
 pub async fn test_office_extract(path : String) -> String {
-  read_office_document_impl(path)
+  read_office_document_impl(path, tool_cwd())
 }

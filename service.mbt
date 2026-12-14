@@ -33,6 +33,65 @@ fn json_rpc_error(id : @json.Json, code : Int, message : String) -> String {
   "{\"jsonrpc\":\"2.0\",\"id\":\{id.stringify()},\"error\":{\"code\":\{code},\"message\":\{json_escape(message)}}}"
 }
 
+// ---------------------------------------------------------------------------
+// 服务鉴权（审计 P1-2）
+//
+// 本地 JSON-RPC 服务里的 tools/call 能执行命令、写文件。若不做鉴权，本机任意
+// 进程都能驱动 agent 工具。这里要求除 GET /health 以外的请求携带 token：
+//   Authorization: Bearer <token>   或   X-MoonCoder-Token: <token>
+// token 来源优先级：MOONCODER_SERVICE_TOKEN 环境变量 → 随机生成（打印并写入
+// 工作目录 .service_token，便于同机客户端读取）。
+// ---------------------------------------------------------------------------
+
+const SERVICE_TOKEN_FILE : String = ".service_token"
+
+fn random_hex_chars(len : Int) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder()
+  for _ in 0..<len {
+    let i = @random.uint32(limit=16).reinterpret_as_int()
+    sb.write_string(digits[i:i + 1].to_owned())
+  }
+  sb.to_string()
+}
+
+/// 取（必要时生成）本次运行的服务 token。
+pub fn service_token_init() -> String {
+  match env_get("MOONCODER_SERVICE_TOKEN") {
+    Some(t) if t != "" => return t.to_lower()
+    _ => ()
+  }
+  let t = random_hex_chars(32)
+  js_write_file(SERVICE_TOKEN_FILE, t)
+  println("service token: \{t}（已写入 \{SERVICE_TOKEN_FILE}；可用 MOONCODER_SERVICE_TOKEN 覆盖）")
+  t
+}
+
+/// 头部鉴权：Authorization: Bearer <t> / X-MoonCoder-Token: <t>。
+fn request_authorized(head : String, token : String) -> Bool {
+  if token == "" {
+    return false
+  }
+  let want = token.to_lower()
+  for line in head.split("\r\n") {
+    let lower = line.to_owned().to_string().to_lower()
+    if lower.has_prefix("authorization:") {
+      let mut v = lower[14:].to_owned().trim().to_owned()
+      if v.has_prefix("bearer ") {
+        v = v[7:].to_owned().trim().to_owned()
+      }
+      if v == want {
+        return true
+      }
+    } else if lower.has_prefix("x-mooncoder-token:") {
+      if lower[19:].to_owned().trim().to_owned() == want {
+        return true
+      }
+    }
+  }
+  false
+}
+
 /// tools/list result payload.
 fn tools_list_result() -> @json.Json {
   let arr : Array[@json.Json] = []
@@ -115,7 +174,7 @@ async fn handle_json_rpc(cfg : Config, body : String) -> String {
       result.set("capabilities", @json.Json::object(caps))
       let info : Map[String, @json.Json] = Map([])
       info.set("name", @json.Json::string("mooncoder"))
-      info.set("version", @json.Json::string("0.1.0"))
+      info.set("version", @json.Json::string(app_version))
       result.set("serverInfo", @json.Json::object(info))
       json_rpc_result(id, @json.Json::object(result))
     }
@@ -136,32 +195,133 @@ async fn handle_json_rpc(cfg : Config, body : String) -> String {
 }
 
 /// Minimal HTTP/1.1 handling on one accepted Tcp connection.
-async fn handle_http_conn(cfg : Config, conn : @socket.Tcp) -> Unit {
-  js_write_file("D:\\mooncoder\\temp\\dbg.txt", "conn opened")
-  println("[dbg] conn opened")
-  // read until end of headers
-  let head = match conn.peek_until(b"\r\n\r\n".exact_view(), include_delimiter=true) {
-    Some(v) => v.to_owned().to_string()
-    None => return
+async fn handle_http_conn(
+  cfg : Config,
+  conn : @socket.Tcp,
+  token : String,
+) -> Unit {
+  // read until end of headers（手动读入并限长，避免 peek_until 无上限缓冲）
+  let head_acc : Array[Byte] = []
+  let mut header_end = -1
+  while header_end < 0 {
+    let buf : FixedArray[Byte] = FixedArray::make(4096, b'\x00')
+    let n = try conn.read_into(buf.mut_view()) catch {
+      _ => return
+    }
+    if n <= 0 {
+      return
+    }
+    for i in 0..<n {
+      head_acc.push(buf[i])
+    }
+    if head_acc.length() > 64 * 1024 {
+      let payload = @utf8.encode("{\"error\":\"请求头过大\"}")
+      let _ = conn.write(
+        @utf8.encode(
+          "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nContent-Length: \{payload.length()}\r\nConnection: close\r\n\r\n",
+        ).exact_view(),
+      )
+      let _ = conn.write(payload.exact_view())
+      return
+    }
+    let len = head_acc.length()
+    let mut j = 0
+    while j + 3 < len {
+      if head_acc[j] == b'\x0d' &&
+        head_acc[j + 1] == b'\x0a' &&
+        head_acc[j + 2] == b'\x0d' &&
+        head_acc[j + 3] == b'\x0a' {
+        header_end = j + 4
+        j = len
+      } else {
+        j = j + 1
+      }
+    }
   }
-  println("[dbg] head len=\{head.length()}")
-  js_write_file("D:\\mooncoder\\temp\\dbg.txt", "head: " + head)
-  let _ = conn.read_exactly(head.length())
+  let head_bytes : FixedArray[Byte] = FixedArray::make(header_end, b'\x00')
+  for i = 0; i < header_end; i = i + 1 {
+    head_bytes[i] = head_acc[i]
+  }
+  let head = bytes_to_string(bytes_from_prefix(head_bytes, header_end))
+  // 头部上限：恶意超长头直接拒绝，避免无界缓冲（审计 P1-8）。
+  if head.length() > 64 * 1024 {
+    let payload = @utf8.encode("{\"error\":\"请求头过大\"}")
+    let _ = conn.write(
+      @utf8.encode(
+        "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nContent-Length: \{payload.length()}\r\nConnection: close\r\n\r\n",
+      ).exact_view(),
+    )
+    let _ = conn.write(payload.exact_view())
+    return
+  }
   // content-length
   let mut content_length = 0
   for line in head.split("\r\n") {
     let lower = line.to_owned().to_string().to_lower()
     if lower.has_prefix("content-length:") {
-      let v = lower.substring(start=15).trim().to_owned()
+      let v =lower[15:].to_owned().trim().to_owned()
       content_length = try @string.parse_int(v) catch {
         _ => 0
       }
     }
   }
-  println("[dbg] clen=\{content_length}")
+  // 负值 / 超大值都拒绝，避免 FixedArray::make 异常或内存耗尽。
+  if content_length < 0 {
+    let payload = @utf8.encode("{\"error\":\"Content-Length 非法\"}")
+    let _ = conn.write(
+      @utf8.encode(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: \{payload.length()}\r\nConnection: close\r\n\r\n",
+      ).exact_view(),
+    )
+    let _ = conn.write(payload.exact_view())
+    return
+  }
+  // 请求体上限：避免单连接按 Content-Length 申请超大数据导致内存耗尽。
+  let max_body_bytes : Int = 8 * 1024 * 1024
+  if content_length > max_body_bytes {
+    let payload = @utf8.encode("{\"error\":\"请求体过大（上限 8MB）\"}")
+    let _ = conn.write(
+      @utf8.encode(
+        "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: \{payload.length()}\r\nConnection: close\r\n\r\n",
+      ).exact_view(),
+    )
+    let _ = conn.write(payload.exact_view())
+    return
+  }
+  // 头部读取可能顺带读入 body 前缀，必须保留，不能丢。
+  let body_prefix : Array[Byte] = []
+  for i = header_end; i < head_acc.length(); i = i + 1 {
+    body_prefix.push(head_acc[i])
+  }
   let body = if content_length > 0 {
     let buf : FixedArray[Byte] = FixedArray::make(content_length, b'\x00')
-    let _ = conn.read_into(buf.mut_view())
+    let pre = if body_prefix.length() < content_length {
+      body_prefix.length()
+    } else {
+      content_length
+    }
+    for i = 0; i < pre; i = i + 1 {
+      buf[i] = body_prefix[i]
+    }
+    let need = content_length - pre
+    if need > 0 {
+      // read_exactly 会在短读/对端提前关闭时抛错；不能把未读满的缓冲区当正文。
+      let raw = try conn.read_exactly(need) catch {
+        _ => {
+          let payload = @utf8.encode("{\"error\":\"请求体读取不完整\"}")
+          let _ = conn.write(
+            @utf8.encode(
+              "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: \{payload.length()}\r\nConnection: close\r\n\r\n",
+            ).exact_view(),
+          )
+          let _ = conn.write(payload.exact_view())
+          return
+        }
+      }
+      for i = 0; i < need; i = i + 1 {
+        buf[pre + i] = raw[i]
+      }
+    }
     bytes_to_string(bytes_from_prefix(buf, content_length))
   } else {
     ""
@@ -179,6 +339,16 @@ async fn handle_http_conn(cfg : Config, conn : @socket.Tcp) -> Unit {
         part += 1
       }
     }
+  }
+  if path != "/health" && !request_authorized(head, token) {
+    let payload = @utf8.encode("{\"error\":\"未授权：缺少或错误的 service token（见启动输出 / .service_token）\"}")
+    let _ = conn.write(
+      @utf8.encode(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: \{payload.length()}\r\nConnection: close\r\n\r\n",
+      ).exact_view(),
+    )
+    let _ = conn.write(payload.exact_view())
+    return
   }
   let response_body = if path == "/health" {
     "{\"status\":\"ok\",\"name\":\"mooncoder\"}"
@@ -208,12 +378,13 @@ pub async fn serve(cfg : Config, port : UInt16) -> Unit raise {
   let _ = prime.write(b"GET /health HTTP/1.1\r\n\r\n".exact_view())
   let _ = prime.read_all()
   prime.close()
-  let _ = handle_http_conn(cfg, server.accept())
-  @async.with_task_group(fn(tg) {
+  let token = service_token_init()
+  let _ = handle_http_conn(cfg, server.accept(), token)
+  @async.with_task_group(async fn(tg) {
     tg.spawn_loop(
-      fn() {
+      async fn() {
         let conn = server.accept()
-        handle_http_conn(cfg, conn)
+        handle_http_conn(cfg, conn, token)
       },
       allow_failure=true,
       retry=@async.RetryMethod::Immediate,

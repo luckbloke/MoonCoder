@@ -23,7 +23,7 @@ fn mcp_json_rpc(cfg : Config, body : String) -> String {
       result.set("capabilities", @json.Json::object(caps))
       let info : Map[String, @json.Json] = Map([])
       info.set("name", @json.Json::string("mooncoder"))
-      info.set("version", @json.Json::string("0.1.0"))
+      info.set("version", @json.Json::string(app_version))
       result.set("serverInfo", @json.Json::object(info))
       json_rpc_result(id, @json.Json::object(result))
     }
@@ -58,7 +58,6 @@ fn mcp_json_rpc(cfg : Config, body : String) -> String {
 pub fn mcp_stdio_main(cfg : Config) -> Unit {
   let mut empty_reads = 0
   while true {
-    print_str("> ")
     let line = read_line_trim()
     if line == "" {
       empty_reads += 1

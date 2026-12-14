@@ -1,0 +1,10 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/string" @string,
+  "mooncoder" @mooncoder,
+  "mooncoder/clients" @clients,
+}
+
+supported_targets = "native"
+
+pkgtype(kind: "executable")

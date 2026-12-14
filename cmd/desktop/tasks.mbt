@@ -18,6 +18,9 @@ struct AutomTask {
   created : Double
   last_run : Double
   next_run : Double // 下次触发的 epoch ms（0 = 无）
+  /// 「新建会话并复用」模式下绑定的会话 id（0 = 尚未创建）。
+  /// 复用只针对本任务自己创建的会话，不会追踪用户手动切换的会话。
+  session_id : Int
 }
 
 ///|
@@ -63,7 +66,7 @@ fn desktop_tasks_load(exe_dir : String) -> Array[AutomTask] {
               @json.Object(tm) => {
                 let mut id = 1
                 match tm.get("id") {
-                  Some(@json.Number(n)) => id = n.to_int()
+                  Some(@json.Number(n, ..)) => id = n.to_int()
                   _ => ()
                 }
                 let mut name = ""
@@ -78,22 +81,22 @@ fn desktop_tasks_load(exe_dir : String) -> Array[AutomTask] {
                 }
                 let mut exec_idx = 0
                 match tm.get("exec") {
-                  Some(@json.Number(n)) => exec_idx = n.to_int()
+                  Some(@json.Number(n, ..)) => exec_idx = n.to_int()
                   _ => ()
                 }
                 let mut ws_idx = 0
                 match tm.get("ws") {
-                  Some(@json.Number(n)) => ws_idx = n.to_int()
+                  Some(@json.Number(n, ..)) => ws_idx = n.to_int()
                   _ => ()
                 }
                 let mut repeat_idx = 0
                 match tm.get("repeat") {
-                  Some(@json.Number(n)) => repeat_idx = n.to_int()
+                  Some(@json.Number(n, ..)) => repeat_idx = n.to_int()
                   _ => ()
                 }
                 let mut tz_idx = 0
                 match tm.get("tz") {
-                  Some(@json.Number(n)) => tz_idx = n.to_int()
+                  Some(@json.Number(n, ..)) => tz_idx = n.to_int()
                   _ => ()
                 }
                 let mut date = ""
@@ -108,22 +111,27 @@ fn desktop_tasks_load(exe_dir : String) -> Array[AutomTask] {
                 }
                 let mut status = 0
                 match tm.get("status") {
-                  Some(@json.Number(n)) => status = n.to_int()
+                  Some(@json.Number(n, ..)) => status = n.to_int()
                   _ => ()
                 }
                 let mut created = 0.0
                 match tm.get("created") {
-                  Some(@json.Number(n)) => created = n
+                  Some(@json.Number(n, ..)) => created = n
                   _ => ()
                 }
                 let mut last_run = 0.0
                 match tm.get("last_run") {
-                  Some(@json.Number(n)) => last_run = n
+                  Some(@json.Number(n, ..)) => last_run = n
                   _ => ()
                 }
                 let mut next_run = 0.0
                 match tm.get("next_run") {
-                  Some(@json.Number(n)) => next_run = n
+                  Some(@json.Number(n, ..)) => next_run = n
+                  _ => ()
+                }
+                let mut session_id = 0
+                match tm.get("sid") {
+                  Some(@json.Number(n, ..)) => session_id = n.to_int()
                   _ => ()
                 }
                 tasks.push(
@@ -138,9 +146,10 @@ fn desktop_tasks_load(exe_dir : String) -> Array[AutomTask] {
                     date,
                     time,
                     status,
-                    created,
+                    created: desktop_sanitize_created(created, @mooncoder.js_now_ms()),
                     last_run,
                     next_run,
+                    session_id,
                   },
                 )
               }
@@ -157,7 +166,7 @@ fn desktop_tasks_load(exe_dir : String) -> Array[AutomTask] {
 ///|
 fn desktop_tasks_save(ctx : DesktopCtx) -> Unit {
   let sb = StringBuilder()
-  sb.write_string("{\"tasks\":[")
+  sb.write_string("{\"schema_version\":2,\"tasks\":[")
   for i, t in ctx.tasks.val {
     if i > 0 {
       sb.write_string(",")
@@ -183,11 +192,13 @@ fn desktop_tasks_save(ctx : DesktopCtx) -> Unit {
     sb.write_string(",\"status\":")
     sb.write_string(t.status.to_string())
     sb.write_string(",\"created\":")
-    sb.write_string(t.created.to_int().to_string())
+    sb.write_string(@mooncoder.js_ms_to_string(t.created))
     sb.write_string(",\"last_run\":")
-    sb.write_string(t.last_run.to_int().to_string())
+    sb.write_string(@mooncoder.js_ms_to_string(t.last_run))
     sb.write_string(",\"next_run\":")
-    sb.write_string(t.next_run.to_int().to_string())
+    sb.write_string(@mooncoder.js_ms_to_string(t.next_run))
+    sb.write_string(",\"sid\":")
+    sb.write_string(t.session_id.to_string())
     sb.write_string("}")
   }
   sb.write_string("]}")
@@ -215,9 +226,10 @@ fn desktop_tasks_pad2(n : Int) -> String {
 }
 
 ///|
-/// 当前本地（UTC+8）时间 → (y, m, d, h, mi, s)。
-fn desktop_tasks_now_local() -> (Int, Int, Int, Int, Int, Int) {
-  let secs = (@mooncoder.js_now_ms() / 1000.0).to_int() + 8 * 3600
+/// 当前时间 → (y, m, d, h, mi, s)，按任务时区偏移（`tz_idx`，0 = UTC+8）。
+fn desktop_tasks_now_local(tz_idx~ : Int = 0) -> (Int, Int, Int, Int, Int, Int) {
+  let secs = (@mooncoder.js_now_ms() / 1000.0).to_int() +
+    desktop_tasks_tz_offset(tz_idx) * 3600
   let days = secs / 86400
   let sod = secs % 86400
   // civil_from_days（Howard Hinnant 算法）
@@ -259,16 +271,42 @@ fn desktop_tasks_epoch_tz(
 }
 
 ///|
-/// 把 UTC+8 本地时间转换为 epoch ms。
-fn desktop_tasks_epoch(
-  y : Int,
-  m : Int,
-  d : Int,
-  h : Int,
-  mi : Int,
-  s : Int,
-) -> Double {
-  desktop_tasks_epoch_tz(y, m, d, h, mi, s, 8)
+/// 是否闰年（公历）。
+fn desktop_tasks_is_leap(y : Int) -> Bool {
+  (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+///|
+/// 某年某月的天数。
+fn desktop_tasks_days_in_month(y : Int, m : Int) -> Int {
+  match m {
+    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+    4 | 6 | 9 | 11 => 30
+    2 => if desktop_tasks_is_leap(y) { 29 } else { 28 }
+    _ => 30
+  }
+}
+
+///|
+/// 日期加 `n` 天（跨月/跨年）。
+fn desktop_tasks_add_days(y : Int, m : Int, d : Int, n : Int) -> (Int, Int, Int) {
+  let mut yy = y
+  let mut mm = m
+  let mut dd = d
+  let mut left = n
+  while left > 0 {
+    dd = dd + 1
+    if dd > desktop_tasks_days_in_month(yy, mm) {
+      dd = 1
+      mm = mm + 1
+      if mm > 12 {
+        mm = 1
+        yy = yy + 1
+      }
+    }
+    left = left - 1
+  }
+  (yy, mm, dd)
 }
 
 ///|
@@ -346,14 +384,19 @@ fn desktop_tasks_tz_offset(idx : Int) -> Int {
 ///|
 fn desktop_tasks_default_draft() -> AutomDraft {
   let (y, m, d, h, mi, _s) = desktop_tasks_now_local()
-  let mut h2 = h
-  let mut mi2 = mi + 5
-  if mi2 >= 60 {
-    mi2 = mi2 - 60
-    h2 = h2 + 1
-  }
+  let total = h * 60 + mi + 5
+  let mut h2 = total / 60
+  let mi2 = total % 60
+  let mut yy = y
+  let mut mm = m
+  let mut dd = d
+  // 跨午夜：进位到次日 00:mm，而不是把 24 点钳回 23 点（那会生成过去时间）。
   if h2 > 23 {
-    h2 = 23
+    h2 = h2 - 24
+    let (ny, nm, nd) = desktop_tasks_add_days(y, m, d, 1)
+    yy = ny
+    mm = nm
+    dd = nd
   }
   AutomDraft::{
     edit_id: -1,
@@ -366,7 +409,7 @@ fn desktop_tasks_default_draft() -> AutomDraft {
     ws_idx: 0,
     repeat_idx: 0,
     tz_idx: 0,
-    date: desktop_tasks_format_date(y, m, d),
+    date: desktop_tasks_format_date(yy, mm, dd),
     time: desktop_tasks_format_time(h2, mi2, 0),
   }
 }
@@ -757,6 +800,7 @@ fn desktop_tasks_create(ctx : DesktopCtx) -> Unit {
         created: @mooncoder.js_now_ms(),
         last_run: 0.0,
         next_run: next,
+        session_id: 0,
       }
       ctx.tasks.val.push(t)
     }
@@ -954,9 +998,12 @@ fn desktop_tasks_click(ctx : DesktopCtx, position : @primitives.Point) -> Unit {
 
 ///|
 /// 到期检查（poll 循环每秒调用一次）：触发到期的已开启任务。
+/// 首次调用即加载任务文件——不能等用户先打开任务面板，否则重启后定时任务
+/// 永远不会触发（审计 P1-2）。
 fn desktop_tasks_check_due(ctx : DesktopCtx) -> Unit {
   if !ctx.tasks_loaded.val {
-    return
+    ctx.tasks.val = desktop_tasks_load(ctx.exe_dir)
+    ctx.tasks_loaded.val = true
   }
   let now = @mooncoder.js_now_ms()
   let mut changed = false
@@ -1065,44 +1112,130 @@ fn desktop_tasks_caret_xy(
 }
 
 ///|
+/// 任务目标工作区：
+/// - ws_idx 0「默认工作区」= 设置里保存的默认工作区（不可用时回落 exe 目录）；
+/// - ws_idx 1「当前工作区」= 触发时当前会话的有效工作区。
+fn desktop_tasks_pick_workdir(ctx : DesktopCtx, ws_idx : Int) -> String {
+  if ws_idx != 0 {
+    let idx = ctx.state.val.active_session
+    let wd = desktop_effective_session_workdir(ctx, idx)
+    if wd != "" && wd != "." && !desktop_is_drive_root(wd) {
+      return wd
+    }
+  }
+  let def = ctx.ui.val.workdir.trim().to_owned()
+  if def != "" && def != "." && !desktop_is_drive_root(def) &&
+    @mooncoder.js_is_dir(def) {
+    return def
+  }
+  ctx.exe_dir
+}
+
+///|
+/// 选择任务要写入的会话，返回 (会话下标, 会话 id)。
+/// exec_idx 0「新建会话并复用」：首次创建后把会话 id 记在任务里，后续复用；
+/// exec_idx 1「新建会话」：每次都新建。
+fn desktop_tasks_target_session(
+  ctx : DesktopCtx,
+  t : AutomTask,
+) -> (Int, Int) {
+  let st = ctx.state.val
+  let mut idx = -1
+  if t.exec_idx == 0 && t.session_id > 0 {
+    for i, s in st.sessions {
+      if s.id == t.session_id {
+        idx = i
+      }
+    }
+  }
+  let wd = desktop_tasks_pick_workdir(ctx, t.ws_idx)
+  if idx >= 0 {
+    // 复用会话时也按本次配置重新绑定工作区。
+    st.sessions[idx].workdir = wd
+    return (idx, st.sessions[idx].id)
+  }
+  let title = if t.name.trim() == "" { "⏱ 自动化任务" } else { "⏱ " + t.name }
+  let s = desktop_session_new(title, 0, "", wd)
+  st.sessions.push(s)
+  (st.sessions.length() - 1, s.id)
+}
+
+///|
 /// 执行一条自动化任务：把任务内容作为用户消息发出。
+///
+/// 不打断用户当前编辑：先切到任务会话提交，再切回原会话并恢复输入框/附件/
+/// 滚动位置；后续流式回调按 task_session_id 写回任务会话（与手动切换会话后
+/// 后台生成完全同一条路径）。
 fn desktop_tasks_run(ctx : DesktopCtx, idx : Int) -> Unit {
   let t = ctx.tasks.val[idx]
-  // 执行位置：0 新建会话并复用 / 1 新建会话 → 都先落到新会话
-  desktop_new_session(ctx)
-  ctx.state.val = { ..ctx.state.val, input: t.content, input_focused: true }
+  if t.content.trim() == "" {
+    return
+  }
+  let (target, target_id) = desktop_tasks_target_session(ctx, t)
+  if target < 0 || target >= ctx.state.val.sessions.length() {
+    return
+  }
+  // 快照当前编辑状态，提交后原样恢复。
+  let st0 = ctx.state.val
+  let old_idx = st0.active_session
+  let old_input = st0.input
+  let old_caret = st0.input_caret
+  let old_anchor = st0.input_anchor
+  let old_row = st0.input_view_row
+  let old_manual = st0.input_view_manual
+  let old_manual_caret = st0.input_manual_caret
+  let old_attachments = st0.attachments
+  let old_scroll = st0.scroll
+  if old_idx != target {
+    desktop_switch_session(ctx, target, hint=false)
+  }
+  ctx.state.val = {
+    ..ctx.state.val,
+    input: t.content,
+    input_caret: t.content.length(),
+    input_anchor: t.content.length(),
+    attachments: [],
+  }
   desktop_submit(ctx)
+  // 回到用户原本的会话与编辑状态（任务在后台继续生成）。
+  if old_idx >= 0 && old_idx < ctx.state.val.sessions.length() && old_idx != target {
+    desktop_switch_session(ctx, old_idx, hint=false)
+  }
+  ctx.state.val = {
+    ..ctx.state.val,
+    input: old_input,
+    input_caret: old_caret,
+    input_anchor: old_anchor,
+    input_view_row: old_row,
+    input_view_manual: old_manual,
+    input_manual_caret: old_manual_caret,
+    attachments: old_attachments,
+    scroll: old_scroll,
+  }
   let now = @mooncoder.js_now_ms()
-  // 重复：0 仅一次 → 已结束；1 每天 → 次日同一时刻；2 每周 → +7 天
-  let (y, m, d, h, mi, s) = desktop_tasks_now_local()
+  // 重复：0 仅一次 → 已结束；1 每天 / 2 每周 → 在当前计划时间上加周期。
+  // 时区偏移固定（无夏令时），epoch 直接加 24h/7d 即可保持本地时刻；
+  // 应用关闭错过多个周期时跳过错过的周期，不补跑历史。
   let mut status = t.status
   let mut next = 0.0
-  match t.repeat_idx {
-    1 => {
-      let mut y2 = y
-      let mut mo2 = m
-      let mut d2 = d + 1
-      // 简化：月末溢出交给 next_run 解析校验（<=31 均可，civil 算法容错）
-      if d2 > 31 {
-        d2 = 1
-        mo2 = m + 1
-        if mo2 > 12 {
-          mo2 = 1
-          y2 = y + 1
-        }
-      }
-      next = desktop_tasks_epoch(y2, mo2, d2, h, mi, s)
+  let period = match t.repeat_idx {
+    1 => 86400000.0
+    2 => 604800000.0
+    _ => 0.0
+  }
+  if period <= 0.0 {
+    status = 2
+  } else {
+    let base = if t.next_run > 0.0 { t.next_run } else { now }
+    let mut n = base + period
+    while n <= now {
+      n = n + period
     }
-    2 => {
-      next = desktop_tasks_epoch(y, m, d + 7, h, mi, s)
-    }
-    _ => {
-      status = 2
-      next = 0.0
-    }
+    next = n
   }
   ctx.tasks.val[idx] = {
     ..t,
+    session_id: target_id,
     status,
     last_run: now,
     next_run: next,

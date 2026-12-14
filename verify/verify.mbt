@@ -204,13 +204,10 @@ fn clip(s : String, max : Int) -> String {
 pub async fn run_plan(plan : ProjectPlan, workdir~ : String = "") -> Array[VerifyResult] {
   let out : Array[VerifyResult] = []
   for step in plan.steps {
-    if workdir != "" {
-      @mooncoder.set_tool_cwd(workdir)
-    }
     let label = step.label
     let command = step.command
     let res = try {
-      @mooncoder.run_shell_result_timeout(command, 600000)
+      @mooncoder.run_shell_result_timeout(command, 600000, workdir~)
     } catch {
       e => @mooncoder.CommandResult::make("ERROR: 无法执行命令: \{e}", -1)
     }

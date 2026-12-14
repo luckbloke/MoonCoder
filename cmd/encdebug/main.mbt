@@ -15,7 +15,7 @@ fn count_occurrences(s : String, needle : String) -> Int {
   }
   let mut i = 0
   while i + k <= n {
-    if s.substring(start=i, end=i + k) == needle {
+if s[i:i + k].to_owned() == needle {
       count += 1
       i += k
     } else {

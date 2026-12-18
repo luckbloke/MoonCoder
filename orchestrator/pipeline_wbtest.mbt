@@ -102,3 +102,16 @@ test "planner tasks: malformed or missing json falls back to one executor" {
   let groups = plan_task_groups(missing, 8)
   assert_eq(groups.length(), 0)
 }
+
+test "planner direct answer short-circuits only without tools or task list" {
+  assert_true(plan_is_direct_answer("你好！有什么可以帮你？", false))
+  assert_true(plan_is_direct_answer("1+1 等于 2。", false))
+  assert_false(plan_is_direct_answer("调研后修改文件", true))
+  let plan_with_tasks =
+    #|1. 改 A
+    #|```json
+    #|{"tasks":[{"id":1,"title":"改 A","deps":[]}]}
+    #|```
+  assert_false(plan_is_direct_answer(plan_with_tasks, false))
+  assert_false(plan_is_direct_answer(plan_with_tasks, true))
+}

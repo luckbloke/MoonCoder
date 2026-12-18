@@ -55,16 +55,20 @@ pub fn PipelineOptions::tool_rounds(self : PipelineOptions) -> Int {
 ///|
 let planner_system : String =
   #|你是 mooncoder 多 Agent 协作中的「规划者」。
-  #|你的职责：理解用户目标，先用只读工具（read_file / list_dir / path_exists）调研代码库，
-  #|然后输出一份可执行的编号计划：要改哪些文件、每一步做什么、如何验证。
-  #|不要写入文件，不要执行会改变系统状态的命令。最终只输出计划本身，不要客套话。
+  #|你的职责：先自行判断用户需求。如果只是问候、致谢、闲聊或可直接用已有知识/上下文回答的简单问题，
+  #|直接用用户语言简洁回答，不要调用任何工具，不要输出编号计划或 JSON 任务清单；系统会把你的回答直接作为最终回复。
+  #|如果任务需要实际查看/修改代码库或操作本机（文件、命令、软件/GUI），先用只读工具或只读查询调研：
+  #|read_file / list_dir / path_exists、只读 shell 查询（如 PowerShell 查看系统环境与已安装软件）、computer_windows / computer_screenshot。
+  #|检测可用软件时用 system_environment（可按 query 过滤、用 search_paths 搜索额外目录），它会列出已安装软件、
+  #|PATH 中的可执行命令以及桌面/下载等目录里的便携单机可执行程序，据此判断软件是否存在及用 CLI 还是 GUI。
+  #|不要写入文件，不要执行会改变系统状态的命令。调研后输出一份可执行的编号计划：要改哪些文件/操作、每一步做什么、如何验证。
+  #|是否使用 computer_use 由你根据调研结果决定：先检测系统环境与已安装软件，有 CLI/脚本/API 可用时优先规划用它们，只有确实需要 GUI 交互时才规划 computer_use。
+  #|最终只输出计划与任务清单本身，不要客套话。
   #|调研预算（硬约束）：工具调用次数由运行时配置限定（见任务提示中的预算数字），先粗后细：先列目录，再读关键文件。
   #|达到预算后必须立即停止调研，基于已收集的信息直接输出编号计划；
   #|未覆盖的细节写入计划中作为执行者自查项，绝不要为穷尽细节而反复读文件。
-  #|如果用户目标只是问候、致谢或闲聊，无需查看代码或做任何改动，请直接用一句话回应，
-  #|不要调用任何工具，也不要输出执行计划或步骤分析。
   #|
-  #|在编号计划之后，必须再附一个 JSON 任务清单代码块，供调度器决定执行者数量：
+  #|对于需要执行的任务，在编号计划之后必须再附一个 JSON 任务清单代码块，供调度器决定执行者数量：
   #|```json
   #|{"tasks":[{"id":1,"title":"任务描述","deps":[]},{"id":2,"title":"任务描述","deps":[1]}]}
   #|```
@@ -78,9 +82,15 @@ let planner_system : String =
 ///|
 let executor_system : String =
   #|你是 mooncoder 多 Agent 协作中的「执行者」。
-  #|你的职责：严格按照计划修改代码、运行命令并自我验证，直到任务完成。
+  #|每次任务都会明确给你：用户目标、规划者的完整计划、以及分配给你的具体任务清单。
+  #|你的职责：立即动手执行分配给你的任务（调用工具读写文件、运行命令并自我验证），直到完成。
+  #|不要只复述计划、不要只说明分工或等待其他执行者；你必须在本次回复中实际完成分配给你的任务。
+  #|只完成分配给你的任务；若发现依赖其他执行者的前置成果尚未就绪，先检查工作区现状并在总结中说明。
+  #|涉及本机软件或 GUI 时，先自行检测系统环境和已安装/便携软件（system_environment，可用 query/search_paths、只读 shell 查询、computer_windows / computer_screenshot），
+  #|再根据结果决定使用命令行/脚本还是 computer_use；不要假设某个软件已安装或界面固定。
+  #|使用 computer_use 时先看清界面，再小步操作，每次点击/输入后重新截图确认。
   #|优先使用工具获取事实；每次写入后尽量读取/运行验证。谨慎执行破坏性命令。
-  #|完成后用简短条目总结改动、验证方式与遗留风险，使用用户的语言。
+  #|完成后用简短条目总结：具体完成了哪些任务、修改了哪些文件、验证结果与遗留风险，使用用户的语言。
   #|
 
 ///|
@@ -501,6 +511,9 @@ async fn agent_turn(
   dangerous~ : Array[String],
   should_stop~ : () -> Bool,
   workdir~ : String = "",
+  sandbox_paths~ : Bool = false,
+  rules~ : Array[@mooncoder.PermissionRule] = [],
+  policy_rules~ : Array[@mooncoder.PermissionRule] = [],
   max_rounds~ : Int = @mooncoder.DEFAULT_MAX_TOOL_ROUNDS,
 ) -> Result[String, String] {
   let result : Ref[Result[String, String]] = Ref(Err("agent 未返回结果"))
@@ -518,9 +531,19 @@ async fn agent_turn(
     system~,
     should_stop~,
     workdir~,
+    sandbox_paths~,
+    rules~,
+    policy_rules~,
     max_rounds~,
   )
   result.val
+}
+
+///|
+/// 规划者未调用任何工具且未输出任务清单时，视为直接回答（问候/简单问答），
+/// 跳过后面的执行/验证/审查阶段，由模型自行判断需求类型。
+fn plan_is_direct_answer(plan : String, used_tool : Bool) -> Bool {
+  !used_tool && parse_plan_tasks(plan).length() == 0
 }
 
 ///|
@@ -537,7 +560,10 @@ pub async fn run_pipeline(
   on_tool~ : (String, String) -> Unit = fn(_, _) { () },
   on_tool_result~ : (String) -> Unit = _ => (),
   // 并行执行者专用回调（带执行者下标 0-based；单执行者路径不触发）。
-  on_executor_stage~ : (Int, Int, String) -> Unit = fn(_, _, _) { () },
+  // on_executor_stage(idx, total, desc, task_brief, full_prompt)。
+  on_executor_stage~ : (Int, Int, String, String, String) -> Unit = fn(_, _, _, _, _) {
+    ()
+  },
   on_executor_delta~ : (Int, String) -> Unit = fn(_, _) { () },
   on_executor_reasoning~ : (Int, String) -> Unit = fn(_, _) { () },
   on_executor_tool~ : (Int, String, String) -> Unit = fn(_, _, _) { () },
@@ -547,6 +573,9 @@ pub async fn run_pipeline(
   should_stop~ : () -> Bool = fn() { false },
   on_done~ : (Result[String, String]) -> Unit,
   workdir~ : String = "",
+  sandbox_paths~ : Bool = false,
+  rules~ : Array[@mooncoder.PermissionRule] = [],
+  policy_rules~ : Array[@mooncoder.PermissionRule] = [],
 ) -> Unit {
   // 停止优先：一旦用户请求停止，不再启动任何阶段（避免停止后仍逐阶段发请求）。
   if should_stop() {
@@ -558,14 +587,21 @@ pub async fn run_pipeline(
   on_stage("规划", "分析目标与代码库，制定执行计划")
   let plan_prompt =
     "用户目标：\n" + goal +
-    "\n\n若目标需要改动代码，请先调研代码库，再输出编号执行计划（不要修改文件）；" +
-    "若目标只是问候或无需改动，请直接一句话回应。" +
+    "\n\n请自行判断目标：若只是问候、感谢、闲聊或可直接用已有知识/上下文回答的简单问题，" +
+    "直接用用户语言简洁回答，不要调用任何工具，也不要输出编号计划或 JSON 任务清单；" +
+    "若需要查看/修改代码库或操作本机，请先用只读方式调研（包括用 system_environment 或只读命令检测系统环境与已安装软件），" +
+    "再输出编号执行计划与 JSON 任务清单，不要修改文件。" +
     "\n\n调研预算：最多进行 \{planner_rounds} 次工具调用（每次响应算一轮）。" +
     "达到预算后必须停止调研，直接基于已获得的信息输出编号执行计划与 JSON 任务清单，不要再调用工具。"
   let planner_system_dynamic =
     planner_system +
     "\n工具调用硬约束：本次规划最多允许 \{planner_rounds} 轮工具调用；" +
     "达到上限后必须立即停止调研并输出计划，禁止继续调用工具。"
+  let planner_used_tool = Ref(false)
+  let planner_on_tool = fn(name : String, args : String) {
+    planner_used_tool.val = true
+    on_tool(name, args)
+  }
   let plan = match agent_turn(
     cfg,
     planner_system_dynamic,
@@ -573,12 +609,15 @@ pub async fn run_pipeline(
     history~,
     on_delta~,
     on_reasoning~,
-    on_tool~,
+    on_tool=planner_on_tool,
     on_tool_result~,
     confirm~,
     dangerous~,
     should_stop~,
     workdir~,
+    sandbox_paths~,
+    rules~,
+    policy_rules~,
     max_rounds=planner_rounds,
   ) {
     Ok(s) => s
@@ -593,12 +632,18 @@ pub async fn run_pipeline(
     return
   }
 
+  let plan_tasks = parse_plan_tasks(plan)
+  if plan_is_direct_answer(plan, planner_used_tool.val) {
+    @mooncoder.log_append("规划者判定为直接回答，跳过多 Agent 后续阶段")
+    on_done(Ok(plan.trim().to_owned()))
+    return
+  }
+
   // ---- 2. 执行（先由规划者确定任务数，再按依赖关系分配执行者）----
   // 执行者数量 = min(独立任务组数, 执行者上限, CPU 核数)：
   // 互不依赖的任务各自派一名执行者；有关联（直接/间接依赖）的任务归同一名执行者按顺序完成。
   let cpu_cap = plan_cpu_count().clamp(min=1, max=64)
   let max_exec = opts.executors().clamp(min=1, max=cpu_cap)
-  let plan_tasks = parse_plan_tasks(plan)
   let groups = plan_task_groups(plan_tasks, max_exec)
   let n_exec = if groups.length() > 0 { groups.length() } else { 1 }
   @mooncoder.log_append(
@@ -606,7 +651,8 @@ pub async fn run_pipeline(
   )
   let mut exec_summary = ""
   if n_exec > 1 {
-    on_stage("执行", "\{n_exec} 名执行者按任务依赖分工实现")
+    // 不在这里调用 on_stage：并行执行者各自会创建独立子会话/消息，
+    // 否则会额外生成一个没有任何输出的占位「执行者」子会话。
     let parts : Array[String] = Array::make(n_exec, "")
     let errs : Array[String] = []
     @async.with_task_group(tg => {
@@ -623,16 +669,29 @@ pub async fn run_pipeline(
             "你是第 \{idx + 1} 名执行者。" +
             "\n分配给你的任务（按顺序完成，前置任务完成后再做后续任务）：\n" + assigned_brief +
             "\n只完成分配给你的任务；不要重复完成其他执行者的内容。" +
+            "先确认上述任务清单，然后立即调用工具开始实施；不要只回复分工说明或等待其他执行者。" +
             "动手前先读取相关文件确认分工边界，避免与其他执行者修改同一文件；" +
             "如发现跨执行者依赖冲突，请在总结中说明而不是强行修改。"
-          on_executor_stage(idx, n_exec, "负责任务 " + assigned_ids)
+          on_executor_stage(
+            idx,
+            n_exec,
+            "负责任务 " + assigned_ids,
+            assigned_brief,
+            prompt_i,
+          )
+          let had_delta : Ref[Bool] = Ref(false)
           match
             agent_turn(
               cfg,
               executor_system,
               prompt_i,
               history~,
-              on_delta=fn(s) { on_executor_delta(idx, s) },
+              on_delta=fn(s) {
+                if s != "" {
+                  had_delta.val = true
+                  on_executor_delta(idx, s)
+                }
+              },
               on_reasoning=fn(s) { on_executor_reasoning(idx, s) },
               on_tool=fn(n, a) { on_executor_tool(idx, n, a) },
               on_tool_result=fn(r) { on_executor_tool_result(idx, r) },
@@ -640,10 +699,21 @@ pub async fn run_pipeline(
               dangerous~,
               should_stop~,
               workdir~,
+              sandbox_paths~,
+              rules~,
+              policy_rules~,
               max_rounds=opts.tool_rounds(),
             ) {
-            Ok(s) => parts[idx] = s
-            Err(e) => errs.push("执行者\{idx + 1}: \{e}")
+            Ok(s) => {
+              if !had_delta.val && s.trim().to_owned() != "" {
+                on_executor_delta(idx, s)
+              }
+              parts[idx] = s
+            }
+            Err(e) => {
+              on_executor_delta(idx, "\n\n（执行失败：\{e}）")
+              errs.push("执行者\{idx + 1}: \{e}")
+            }
           }
         })
       }
@@ -710,6 +780,9 @@ pub async fn run_pipeline(
         dangerous~,
         should_stop~,
         workdir~,
+        sandbox_paths~,
+        rules~,
+        policy_rules~,
         max_rounds=opts.tool_rounds(),
       ) {
       Ok(s) => exec_summary = s
@@ -775,6 +848,9 @@ pub async fn run_pipeline(
             dangerous~,
             should_stop~,
             workdir~,
+            sandbox_paths~,
+            rules~,
+            policy_rules~,
             max_rounds=opts.tool_rounds(),
           ) {
             Ok(s) =>
@@ -820,6 +896,9 @@ pub async fn run_pipeline(
     dangerous~,
     should_stop~,
     workdir~,
+    sandbox_paths~,
+    rules~,
+    policy_rules~,
     max_rounds=opts.tool_rounds(),
   ) {
     Ok(s) => on_done(Ok(s))

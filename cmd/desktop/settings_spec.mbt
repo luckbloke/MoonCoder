@@ -426,6 +426,36 @@ fn pref_secret_encode(plain : String) -> String {
 }
 
 ///|
+/// 权限模式归一：只有 "full" 是完全权限，其余一律收敛为工作区模式。
+fn desktop_permission_mode_normalize(mode : String) -> String {
+  if mode == "full" {
+    "full"
+  } else {
+    "workspace"
+  }
+}
+
+///|
+/// 输入区权限胶囊的显示文案。
+fn desktop_permission_mode_label(mode : String) -> String {
+  if desktop_permission_mode_normalize(mode) == "full" {
+    "完全权限"
+  } else {
+    "工作区内修改"
+  }
+}
+
+///|
+/// 输入区权限胶囊的说明（下拉里第二行小字）。
+fn desktop_permission_mode_hint(mode : String) -> String {
+  if desktop_permission_mode_normalize(mode) == "full" {
+    "可读写任意路径、免确认执行命令"
+  } else {
+    "只能访问当前工作区，越界操作会被拒绝"
+  }
+}
+
+///|
 /// ui.json 的一级分区，按写盘顺序排列（顺序稳定，diff 好读）。
 pub fn desktop_pref_sections() -> Array[String] {
   ["", "permissions", "collaboration", "plugins"]
@@ -521,6 +551,29 @@ pub fn desktop_pref_specs() -> Array[PrefSpec] {
         match pref_str_array(j) {
           // 允许清空（全部免确认），所以空数组也要接受
           Some(a) => { ..p, dangerous: a }
+          None => p
+        }
+      },
+    },
+    {
+      section: "permissions",
+      key: "mode",
+      encode: fn(p) { pref_json_str(desktop_permission_mode_normalize(p.permission_mode)) },
+      apply: fn(p, j) {
+        match pref_str(j) {
+          Some(s) => { ..p, permission_mode: desktop_permission_mode_normalize(s) }
+          None => p
+        }
+      },
+    },
+    {
+      section: "permissions",
+      key: "rules",
+      encode: fn(p) { pref_json_str_array(p.permission_rules) },
+      apply: fn(p, j) {
+        match pref_str_array(j) {
+          // 允许清空规则；空数组也要接受
+          Some(a) => { ..p, permission_rules: a }
           None => p
         }
       },

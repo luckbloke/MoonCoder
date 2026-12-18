@@ -391,6 +391,69 @@ fn run_capture(cmd : String) -> String {
   out
 }
 
+/// 同步执行捕获结果：退出码、超时标志、启动错误、stdout/stderr（已解码）。
+pub struct SyncExecRaw {
+  exit_code : Int
+  timed_out : Bool
+  spawn_error : String
+  stdout : String
+  stderr : String
+}
+
+///|
+#borrow(cmdline, cwd, out_path, err_path, exit_out)
+extern "C" fn c_exec_capture(
+  cmdline : FixedArray[Byte],
+  cwd : FixedArray[Byte],
+  timeout_ms : Int,
+  out_path : FixedArray[Byte],
+  err_path : FixedArray[Byte],
+  exit_out : FixedArray[Byte],
+) -> Int = "mc_exec_capture"
+
+///|
+/// 同步执行一条完整命令行（CreateProcessW + 文件重定向），带超时。
+/// 仅供 CLI / 测试的同步路径使用；桌面异步路径走 @process。
+pub fn js_exec_sync(
+  cmdline : String,
+  cwd : String,
+  timeout_ms : Int,
+) -> SyncExecRaw {
+  let out_path = native_tmp_file("mooncoder-tmp-stdout-", ".txt")
+  let err_path = native_tmp_file("mooncoder-tmp-stderr-", ".txt")
+  let empty_wide : FixedArray[Byte] = FixedArray::make(2, b'\x00')
+  let cwd_w = if cwd == "" { empty_wide } else { utf8_path_to_wide(cwd) }
+  let out_w = utf8_path_to_wide(out_path)
+  let err_w = utf8_path_to_wide(err_path)
+  let exit_buf : FixedArray[Byte] = FixedArray::make(4, b'\x00')
+  let status = c_exec_capture(
+    utf16_cstr(cmdline),
+    cwd_w,
+    timeout_ms,
+    out_w,
+    err_w,
+    exit_buf,
+  )
+  let stdout = match read_whole_file(out_path) {
+    Some(s) => s
+    None => ""
+  }
+  let stderr = match read_whole_file(err_path) {
+    Some(s) => s
+    None => ""
+  }
+  let _ = c_delete_file_w(out_w)
+  let _ = c_delete_file_w(err_w)
+  let code = exit_buf[0].to_int() | (exit_buf[1].to_int() << 8) |
+    (exit_buf[2].to_int() << 16) |
+    (exit_buf[3].to_int() << 24)
+  if status < 0 {
+    { exit_code: -1, timed_out: false, spawn_error: "Win32 错误 " + (-status).to_string(), stdout: "", stderr: "" }
+  } else {
+    { exit_code: code, timed_out: status == 1, spawn_error: "", stdout, stderr }
+  }
+}
+
 /// 同 run_capture，但不设置 STARTF_USESHOWWINDOW/SW_HIDE。
 /// Windows 会把启动信息里的 SW_HIDE 应用到进程创建的「第一个顶层窗口」，
 /// 若该窗口恰是我们要弹出的对话框（目录选择框），对话框就会被隐藏。

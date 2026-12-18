@@ -3,9 +3,13 @@
 用 [MoonBit](https://www.moonbitlang.com) 编写的 AI Agent 客户端 —— DeepSeek Harness 风格聊天界面的 MoonBit 原生实现，附带同内核的命令行版本。
 
 - **agent 循环**：多轮工具调用（list_dir / read_file / write_file / path_exists / run_command），危险操作弹窗授权
+- **权限规则**：`permissions.rules` / 工作区 `.mooncoder\permissions.json` / 组织 Policies，`allow|ask|deny <tool> <pattern>` 按最后命中生效，设置 → 权限 可直接图形化增删
+- **后台作业**：`run_command` / `run_script` 支持 `background:true` 返回 `job_id`，`job_output` / `job_wait` / `job_kill` / `job_list` 管理；桌面端约 64ms 轮询并每个作业只通知一次完成
+- **受控 Code Mode**：`code_mode` 用 JSON 计划编排已注册工具（`{{step_id}}` 引用前序输出），默认最多 50 步、`max_steps` 可调至 200；继承沙箱、白名单、确认与权限规则
 - **命令行版**：`cmd/cli`（`mooncoder-cli.exe`）——彩色流式界面、中文输入（UTF-16 控制台）、多轮上下文与斜杠命令
-- **插件系统**：`plugins/<name>/plugin.json` 声明式接入自定义工具，支持启停、重扫与示例脚手架（见 [docs/PLUGINS.md](docs/PLUGINS.md)）
-- **多 Agent 协同**：规划 → 执行 → 验证/修复 → 审查，各阶段独立系统提示，流式展示
+- **插件系统**：`plugins/<name>/plugin.json` 声明式接入自定义工具，支持结构化 `entry/interpreter/args`、启停、重扫与示例脚手架；`.cmd/.bat` 入口与参数校验不安全字符（见 [docs/PLUGINS.md](docs/PLUGINS.md)）
+- **多 Agent 协同**：规划者先自行判断需求——简单问答直接回复并跳过后续阶段，实际任务才按规划 → 执行 → 验证/修复 → 审查运行；各阶段独立系统提示，流式展示
+- **模型自主路由与本机环境检测**：不使用关键词/长度等硬编码规则区分简单问答与 Agent 操作；单 Agent 模式统一暴露完整工具集，由模型自行决定直接回答还是调用工具。`system_environment` 只读返回系统版本、开始菜单应用、注册表已安装软件、PATH 可执行命令，以及桌面/下载/AppData Programs 与 `search_paths` 中的便携/单机可执行程序（支持 `query` 过滤与最多 4 个目录、深度 3 的额外搜索），模型据此检测环境后自行决定用 CLI/脚本还是 computer_use
 - **测试验证闭环**：自动识别 MoonBit / Node / Rust / Go / Python / CMake 等项目，运行构建与测试，失败回灌执行者自动修复；`/verify` 可手动触发
 - **流式输出**：SSE 增量解析，思考链（reasoning）与正文实时显示，可折叠
 - **provider**：OpenAI 兼容端点（默认智谱 GLM，可配置任意厂商），网络错误自动重试
@@ -61,7 +65,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
     { "id": "deepseek-chat", "base_url": "https://api.deepseek.com", "api_key": "sk-..." }
   ],
   "workdir": "",
-  "permissions": { "dangerous": ["run_command", "write_file"] },
+  "permissions": {
+    "dangerous": ["run_command", "write_file"],
+    "rules": ["allow run_command git status", "deny run_command rd /s"]
+  },
   "collaboration": { "multi_agent": false, "auto_verify": true, "executors": 4, "max_fix_rounds": 2, "planner_tool_rounds": 8, "tool_rounds": 24 },
   "context": { "auto_compress": true, "threshold": 16000, "keep_recent": 8, "summary_cap": 4000, "recent_msgs": 20, "recent_chars": 10000 },
   "plugins": { "disabled": [] }
@@ -69,6 +76,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
 `collaboration.planner_tool_rounds` / `tool_rounds` 设为 `0` 表示不限制工具轮次。
+
+权限规则格式 `allow|ask|deny <tool> <pattern>`（pattern 省略等价于 `*`），按顺序匹配、**最后命中生效**；
+用户规则依次来自 `permissions.rules`、`<workdir>\.mooncoder\permissions.json`、exe 旁 `permissions.json`，
+组织 Policies 来自 exe 旁 `mooncoder-policies.json` 与 `<workdir>\.mooncoder\policies.json`——Policies 只收紧
+（`allow` 会被忽略）。规则文件同时支持字符串与 `{effect,tool,pattern}` 对象条目。
 
 ## 会话上下文与压缩
 
@@ -143,7 +155,7 @@ cmd/desktop/integrations.mbt // 按设置创建运行时、spawn 监听、消息
 
 - **通用**：界面主题、API 端点、API Key、工作目录
 - **模型**：多提供商卡片（名称 / 模型 ID / 端点 / Key 独立配置），支持添加、编辑、删除
-- **权限**：危险工具执行前是否弹窗确认
+- **权限**：危险工具执行前是否弹窗确认（run_command / write_file）；权限规则列表支持输入框添加（`allow|ask|deny <tool> <pattern>`，校验格式）、逐条删除，保存设置后对后续任务生效；底部提示 Policies 只能收紧（`allow` 忽略）
 - **插件**：查看/启停已发现插件、重新扫描、打开插件目录、创建示例插件
 - **协作**：多 Agent 协同、自动测试验证、执行者上限、修复轮数、规划/工具轮次
 - **集成**：由 `@clients.integration_providers()` 驱动，每个平台渲染「启用开关 + 字段 + 是否镜像到会话列表」，新增平台自动出现
@@ -168,7 +180,7 @@ cmd/desktop/integrations.mbt // 按设置创建运行时、spawn 监听、消息
 | `/agents` | 说明各协作角色与当前状态 |
 | `/settings` `/model` `/url` `/key` `/theme` `/themes` `/config` | 原有配置命令 |
 
-多 Agent 协同默认关闭；开启后输入框提交会依次执行规划、执行、验证/修复（最多 2 轮）与审查，各阶段以横幅分隔并流式展示。
+多 Agent 协同默认关闭；开启后输入框提交先交给规划者，由模型自行判断：问候/闲聊/可直接回答的简单问题会直接回复并跳过后面的阶段（以普通 mooncoder 回复展示，不显示规划横幅、不创建规划者子会话）；需要实际处理的任务才依次执行规划、执行、验证/修复（最多 2 轮）与审查，各阶段以横幅分隔并流式展示。
 
 ## 命令行版
 
@@ -195,10 +207,10 @@ mooncoder-cli.exe --mcp           # MCP stdio 服务
 ## 测试
 
 ```powershell
-moon test --target native            # 全部包（87 项）
+moon test --target native            # 全部包（200 项）
 moon test --target native plugin     # 插件发现 / 命名 / 启停
 moon test --target native verify     # 项目识别 / 报告
-moon test --target native .          # 插件工具派发
+moon test --target native .          # 插件工具派发 / 权限规则 / 后台作业 / Code Mode
 ```
 
 ## 目录结构

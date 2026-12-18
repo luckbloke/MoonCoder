@@ -122,6 +122,7 @@ fn settings_test_prefs() -> UiPrefs {
     models: ["m1", "{\"name\":\"m2\",\"api_key\":\"sk-2\"}", "m3"],
     workdir: "D://work",
     dangerous: ["run_command"],
+    permission_rules: ["deny run_command rd /s"],
     multi_agent: true,
     auto_verify: false,
     executors: 3,
@@ -132,6 +133,7 @@ fn settings_test_prefs() -> UiPrefs {
     integration_enabled: Map([]),
     integration_mirror: Map([]),
     integration_values: Map([]),
+    permission_mode: "workspace",
     context: desktop_context_defaults(),
   }
 }
@@ -187,6 +189,7 @@ test "ui.json 表：四个分区写读往返后字段全部一致" {
   assert_eq(back.multi_agent, p.multi_agent)
   assert_eq(back.auto_verify, p.auto_verify)
   assert_eq(back.dangerous.length(), 1)
+  assert_eq(back.permission_rules.length(), 1)
   assert_eq(back.plugin_disabled.length(), 1)
   assert_eq(back.models.length(), 3)
 }
@@ -212,7 +215,7 @@ test "ui.json 表：脏值与越界在读入侧收敛，未知键被忽略" {
   let p = settings_test_prefs()
   let json = "{\"theme\":\"\",\"collaboration\":{\"executors\":999," +
     "\"tool_rounds\":\"abc\",\"multi_agent\":\"yes\"},\"unknown\":1," +
-    "\"permissions\":{\"dangerous\":[]}}"
+    "\"permissions\":{\"dangerous\":[],\"rules\":[]}}"
   let back = settings_test_apply(p, json)
   // theme 空串不覆盖（避免一次异常写入把主题清空）
   assert_eq(back.theme, p.theme)
@@ -223,6 +226,8 @@ test "ui.json 表：脏值与越界在读入侧收敛，未知键被忽略" {
   assert_eq(back.multi_agent, p.multi_agent)
   // 危险工具允许清空（全部免确认）
   assert_eq(back.dangerous.length(), 0)
+  // 权限规则数组允许清空
+  assert_eq(back.permission_rules.length(), 0)
 }
 
 ///|
@@ -376,4 +381,203 @@ test "解不开的凭据：读入保留原文、保存不覆盖、红字标记�
   }
   assert_eq(desktop_integration_broken_fields("weaveroa"), "")
   ignore(@mooncoder.js_delete_file(path))
+}
+
+///|
+test "权限规则草稿：复制 UiPrefs、输入字段可编辑、高度随规则数增长" {
+  let p = settings_test_prefs()
+  let sd = desktop_settings_draft(p)
+  assert_eq(sd.permission_rules.length(), 1)
+  assert_eq(sd.permission_rules[0], "deny run_command rd /s")
+  assert_eq(desktop_settings_field_value(sd, 4), "")
+  let sd2 = desktop_settings_with_field(sd, 4, "allow run_command git status")
+  assert_eq(sd2.permission_rule_input, "allow run_command git status")
+  assert_eq(desktop_settings_field_value(sd2, 4), "allow run_command git status")
+  // 草稿数组与原始 UiPrefs 不共享，取消不会污染已保存配置
+  sd.permission_rules.push("ask write_file *")
+  assert_eq(p.permission_rules.length(), 1)
+  // 校验器接受紧凑格式、拒绝非法 effect / 缺少 tool
+  assert_true(@mooncoder.parse_permission_rule("allow write_file *") is Some(_))
+  assert_true(@mooncoder.parse_permission_rule("deny run_command") is Some(_))
+  assert_true(@mooncoder.parse_permission_rule("allow") is None)
+  assert_true(@mooncoder.parse_permission_rule("maybe write_file *") is None)
+  // 高度：空态按一行算，每多一条规则增加一行 stride 34
+  assert_eq(
+    desktop_permission_section_height(0),
+    desktop_permission_section_height(1),
+  )
+  assert_eq(
+    desktop_permission_section_height(2) - desktop_permission_section_height(1),
+    34.0,
+  )
+}
+
+///|
+test "获取可用模型：解析 data[].id/name 并按 id 去重" {
+  let text =
+    "{\"object\":\"list\",\"data\":[{\"id\":\"spark-x2.6\",\"name\":\"Spark X2.6\"},{\"id\":\"GLM-5.3-Flash\"},{\"id\":\"spark-x2.6\",\"name\":\"重复\"}]}"
+  let rows = desktop_settings_parse_models(text)
+  assert_eq(rows.length(), 2)
+  assert_eq(rows[0].0, "spark-x2.6")
+  assert_eq(rows[0].1, "Spark X2.6")
+  assert_eq(rows[1].0, "GLM-5.3-Flash")
+  assert_eq(rows[1].1, "GLM-5.3-Flash")
+}
+
+///|
+test "获取可用模型：失败响应提取 error.message" {
+  let body =
+    "{\"error\":{\"message\":\"HTTP 401: invalid api key\"}}"
+  assert_eq(desktop_settings_api_error_text(body), "HTTP 401: invalid api key")
+  assert_eq(desktop_settings_api_error_text("not json"), "not json")
+}
+
+///|
+test "设置模型供应商分组：按 provider 聚合且保持原有顺序" {
+  let models = [
+    "gpt-4o",
+    "{\"name\":\"DeepSeek Chat\",\"provider\":\"DeepSeek\",\"model\":\"deepseek-chat\"}",
+    "{\"name\":\"GLM Flash\",\"provider\":\"Z.ai\",\"model\":\"glm-5.3-flash\"}",
+    "{\"name\":\"DeepSeek Reasoner\",\"provider\":\"DeepSeek\",\"model\":\"deepseek-reasoner\"}",
+  ]
+  let groups = desktop_provider_groups(models)
+  assert_eq(groups.length(), 3)
+  assert_eq(groups[0].name, "OpenAI")
+  assert_eq(groups[0].indices.length(), 1)
+  assert_eq(groups[0].indices[0], 0)
+  assert_eq(groups[1].name, "DeepSeek")
+  assert_eq(groups[1].indices.length(), 2)
+  assert_eq(groups[1].indices[0], 1)
+  assert_eq(groups[1].indices[1], 3)
+  assert_eq(groups[2].name, "Z.ai")
+  assert_eq(groups[2].indices[0], 2)
+}
+
+///|
+test "设置模型分区高度：供应商卡片与内嵌获取面板" {
+  // 单模型无获取面板：8 + 34 + 30 + 32 + 50 + 8 = 162
+  assert_eq(desktop_provider_card_height(1, false, 0), 162.0)
+  // 获取结果面板：40 + 行数(1..8)*32 + 44
+  assert_eq(desktop_settings_fetch_panel_height(0), 116.0)
+  assert_eq(desktop_settings_fetch_panel_height(3), 180.0)
+  assert_eq(desktop_settings_fetch_panel_height(12), 340.0)
+  // 两模型 + 内嵌获取面板（3 行）
+  assert_eq(
+    desktop_provider_card_height(2, true, 3),
+    8.0 + 34.0 + 30.0 + 32.0 + 100.0 + 12.0 + 180.0 + 8.0,
+  )
+  // 分区总高：顶部 36 + 两张卡片(+间距 10) + 底部提示 24
+  let models = [
+    "gpt-4o",
+    "{\"name\":\"DeepSeek Chat\",\"provider\":\"DeepSeek\",\"model\":\"deepseek-chat\"}",
+  ]
+  let h = desktop_settings_models_height(models, true, "DeepSeek", 3)
+  let expect = 36.0 + desktop_provider_card_height(1, false, 0) + 10.0 +
+    desktop_provider_card_height(1, true, 3) + 10.0 + 24.0
+  assert_eq(h, expect)
+  // 空列表：只有提示占位 44
+  assert_eq(desktop_settings_models_height([], false, "", 0), 36.0 + 44.0 + 24.0)
+}
+
+///|
+test "编辑/添加表单高度：含内嵌获取可用模型结果面板" {
+  // 基础表单：编辑 402 / 添加 494（预设区 16 + 2 行*34 + 8）
+  assert_eq(desktop_settings_form_height(false, false, 0), 402.0)
+  assert_eq(desktop_settings_form_height(true, false, 0), 494.0)
+  // 展开获取面板：基础 + 8 + 面板高度（40 + 行数(1..8)*32 + 44）
+  assert_eq(
+    desktop_settings_form_height(false, true, 3),
+    402.0 + 8.0 + 180.0,
+  )
+  assert_eq(
+    desktop_settings_form_height(true, true, 0),
+    494.0 + 8.0 + 116.0,
+  )
+  assert_eq(
+    desktop_settings_form_height(true, true, 12),
+    494.0 + 8.0 + 340.0,
+  )
+}
+
+///|
+test "表单点选可用模型：自动填显示名且不覆盖用户手改的名字" {
+  // 添加表单：显示名为空 → 用接口显示名，并记为自动值
+  assert_eq(
+    desktop_settings_form_pick_fields("", "", "", "spark-x2.6", "Spark X2.6"),
+    ("spark-x2.6", "Spark X2.6", "Spark X2.6"),
+  )
+  // 接口没给显示名 → 回落到模型 ID
+  assert_eq(
+    desktop_settings_form_pick_fields("", "", "", "custom-id", ""),
+    ("custom-id", "custom-id", "custom-id"),
+  )
+  // 仍是自动值 → 换模型时跟着更新
+  assert_eq(
+    desktop_settings_form_pick_fields(
+      "spark-x2.6",
+      "Spark X2.6",
+      "Spark X2.6",
+      "glm-5.3-flash",
+      "GLM Flash",
+    ),
+    ("glm-5.3-flash", "GLM Flash", "GLM Flash"),
+  )
+  // 用户手改了显示名（auto 已被清空）→ 换模型也保留
+  assert_eq(
+    desktop_settings_form_pick_fields("spark-x2.6", "我的常用模型", "", "glm-5.3-flash", "GLM Flash"),
+    ("glm-5.3-flash", "我的常用模型", ""),
+  )
+  // 编辑已有条目：原显示名与模型 ID 不同 → 保留
+  assert_eq(
+    desktop_settings_form_pick_fields("glm-5.3-flash", "GLM Flash", "", "glm-4.7", "GLM-4.7"),
+    ("glm-4.7", "GLM Flash", ""),
+  )
+  // 原显示名等于模型 ID → 视为未命名，跟随新模型的显示名
+  assert_eq(
+    desktop_settings_form_pick_fields("gpt-4o", "gpt-4o", "", "deepseek-chat", "DeepSeek Chat"),
+    ("deepseek-chat", "DeepSeek Chat", "DeepSeek Chat"),
+  )
+  // 只有空白的显示名同样视为未命名
+  assert_eq(
+    desktop_settings_form_pick_fields("", "   ", "", "glm-5.3-flash", ""),
+    ("glm-5.3-flash", "glm-5.3-flash", "glm-5.3-flash"),
+  )
+}
+
+///|
+test "模型下拉搜索：按供应商/显示名/模型 ID 过滤并提示无匹配" {
+  let models = [
+    "gpt-4o",
+    "{\"name\":\"DeepSeek Chat\",\"provider\":\"DeepSeek\",\"model\":\"deepseek-chat\"}",
+    "{\"name\":\"DeepSeek Reasoner\",\"provider\":\"DeepSeek\",\"model\":\"deepseek-reasoner\"}",
+    "{\"name\":\"GLM Flash\",\"provider\":\"Z.ai\",\"model\":\"glm-5.3-flash\"}",
+  ]
+  // 空搜索：3 个分组头 + 4 个模型 + 管理入口
+  let all = desktop_model_menu_rows(models, "gpt-4o", true)
+  assert_eq(all.length(), 8)
+  assert_eq(all[0].kind, 0)
+  assert_eq(all[0].label, "OpenAI")
+  assert_true(all[1].selected)
+  // 按供应商名过滤（大小写不敏感）：只留 DeepSeek
+  let ds = desktop_model_menu_rows(models, "gpt-4o", true, query="deepseek")
+  assert_eq(ds.length(), 4)
+  assert_eq(ds[0].label, "DeepSeek")
+  assert_eq(ds[0].sub, "2 个模型")
+  assert_false(ds[1].selected)
+  // 按显示名（含空格、大小写）过滤
+  let reason = desktop_model_menu_rows(models, "gpt-4o", true, query=" REASONER ")
+  assert_eq(reason.length(), 3)
+  assert_eq(reason[1].label, "DeepSeek Reasoner")
+  // 按模型 ID 过滤
+  let glm = desktop_model_menu_rows(models, "gpt-4o", true, query="5.3-flash")
+  assert_eq(glm.length(), 3)
+  assert_eq(glm[0].label, "Z.ai")
+  // 无匹配：仅无匹配提示 + 管理入口
+  let none = desktop_model_menu_rows(models, "gpt-4o", true, query="zzz")
+  assert_eq(none.length(), 2)
+  assert_eq(none[0].kind, 3)
+  assert_eq(none[0].label, "没有匹配的模型")
+  assert_eq(none[1].kind, 2)
+  // 下拉高度包含顶部搜索框 44 + 行高 + 底部 8
+  assert_eq(desktop_model_menu_height(none), 44.0 + 34.0 + 30.0 + 8.0)
 }

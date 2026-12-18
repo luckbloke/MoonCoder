@@ -21,11 +21,34 @@ fn bytes_to_text(b : Bytes) -> String {
 /// Non-streaming native async HTTP POST. Network/TLS errors raise; non-200
 /// responses are normalized into `{"error":{"message":...}}`.
 pub async fn native_http_post(cfg : Config, body : String) -> String raise {
+  // 显式 Content-Length：否则 async/http 会对未知长度请求体用
+  // Transfer-Encoding: chunked，部分本地 OpenAI 兼容网关（如 loomy2api）
+  // 不解析 chunked 请求体，会把 body 当成空并报 “messages 不能为空”。
+  let headers = auth_headers(cfg.api_key)
+  headers.set(
+    @http.CaseInsensitiveString("Content-Length"),
+    @utf8.encode(body).length().to_string(),
+  )
   let (header, message_body) = @http.post_text(
     cfg.base_url + "/chat/completions",
     body,
-    headers=auth_headers(cfg.api_key),
+    headers~,
   )
+  let text = bytes_to_text(message_body.binary())
+  if header.code != 200 {
+    return "{\"error\":{\"message\":" +
+      json_escape("HTTP \{header.code}: \{text}") +
+      "}}"
+  }
+  text
+}
+
+/// 轻量 GET（用于 `GET {base_url}/models` 这类只读接口）。
+/// 非 200 响应同样归一化为 `{"error":{"message":...}}`，调用方只需解析一种形状。
+pub async fn native_http_get(cfg : Config, path : String) -> String raise {
+  let headers = auth_headers(cfg.api_key)
+  headers.set(@http.CaseInsensitiveString("Accept"), "application/json")
+  let (header, message_body) = @http.get(cfg.base_url + path, headers~)
   let text = bytes_to_text(message_body.binary())
   if header.code != 200 {
     return "{\"error\":{\"message\":" +
@@ -69,9 +92,16 @@ pub async fn native_http_post_stream(
   } else {
     body
   }
+  // 显式 Content-Length 避免 chunked 请求体：loomy2api 等本地网关只按
+  // Content-Length 读取 body，chunked 会被当成空体而报 “messages 不能为空”。
+  let headers = auth_headers(cfg.api_key)
+  headers.set(
+    @http.CaseInsensitiveString("Content-Length"),
+    @utf8.encode(stream_body).length().to_string(),
+  )
   let conn = @http.post_stream(
     cfg.base_url + "/chat/completions",
-    headers=auth_headers(cfg.api_key),
+    headers~,
   )
   conn.text.write_string(stream_body)
   log_append("stream 请求体 \{stream_body.length()} 字符")

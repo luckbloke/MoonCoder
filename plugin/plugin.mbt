@@ -19,6 +19,12 @@ pub struct PluginTool {
   description : String
   parameters_schema : String
   command : String
+  /// 结构化入口：相对插件目录的脚本/可执行文件路径（或绝对路径）。
+  entry : String
+  /// 解释器：python / node / powershell / cmd / bash / direct；空 = 按扩展名推断。
+  interpreter : String
+  /// 固定附加参数（支持 {args_file} 与 {plugin_dir} 占位符）。
+  extra_args : Array[String]
 }
 
 ///|
@@ -27,8 +33,19 @@ pub fn PluginTool::make(
   description : String,
   parameters_schema : String,
   command : String,
+  entry~ : String = "",
+  interpreter~ : String = "",
+  extra_args~ : Array[String] = [],
 ) -> PluginTool {
-  { name, description, parameters_schema, command }
+  {
+    name,
+    description,
+    parameters_schema,
+    command,
+    entry,
+    interpreter,
+    extra_args,
+  }
 }
 
 ///|
@@ -49,6 +66,21 @@ pub fn PluginTool::parameters_schema(self : PluginTool) -> String {
 ///|
 pub fn PluginTool::command(self : PluginTool) -> String {
   self.command
+}
+
+///|
+pub fn PluginTool::entry(self : PluginTool) -> String {
+  self.entry
+}
+
+///|
+pub fn PluginTool::interpreter(self : PluginTool) -> String {
+  self.interpreter
+}
+
+///|
+pub fn PluginTool::extra_args(self : PluginTool) -> Array[String] {
+  self.extra_args
 }
 
 ///|
@@ -175,8 +207,21 @@ fn parse_tool(v : @json.Json) -> PluginTool? {
     @json.Object(o) => {
       let name = jstr(o, "name")
       let command = jstr(o, "command")
-      if name == "" || command == "" {
+      let entry = jstr(o, "entry")
+      if name == "" || (command == "" && entry == "") {
         return None
+      }
+      let interpreter = jstr(o, "interpreter")
+      let extra_args : Array[String] = []
+      match o.get("args") {
+        Some(@json.Array(items)) =>
+          for item in items {
+            match item {
+              @json.String(s) => extra_args.push(s)
+              _ => ()
+            }
+          }
+        _ => ()
       }
       let desc = jstr(o, "description")
       let schema = match o.get("parameters") {
@@ -184,7 +229,17 @@ fn parse_tool(v : @json.Json) -> PluginTool? {
         Some(obj) => obj.stringify()
         _ => "{\"type\":\"object\",\"properties\":{}}"
       }
-      Some(PluginTool::make(name, desc, schema, command))
+      Some(
+        PluginTool::make(
+          name,
+          desc,
+          schema,
+          command,
+          entry~,
+          interpreter~,
+          extra_args~,
+        ),
+      )
     }
     _ => None
   }
@@ -356,7 +411,16 @@ pub fn tool_defs(
           t.description + "（插件 " + p.name + "）"
         }
         out.push(
-          @mooncoder.PluginToolDef::make(full, desc, t.parameters_schema, t.command, p.dir),
+          @mooncoder.PluginToolDef::make(
+            full,
+            desc,
+            t.parameters_schema,
+            t.command,
+            p.dir,
+            entry=t.entry,
+            interpreter=t.interpreter,
+            extra_args=t.extra_args,
+          ),
         )
       }
     }
@@ -398,6 +462,10 @@ let sample_readme : String =
   #|  - `description`：给模型看的说明
   #|  - `parameters`：JSON Schema 对象或字符串
   #|  - `command`：要执行的命令，可包含 `{args_file}` 与 `{plugin_dir}` 占位符
+  #|  - 或结构化入口（推荐）：`entry`（相对插件目录的脚本/可执行文件）、
+  #|    `interpreter`（python / node / powershell / cmd / bash / direct，空 = 按扩展名推断）、
+  #|    `args`（固定参数数组，支持 `{args_file}` / `{plugin_dir}`）。
+  #|    `interpreter: "direct"` 直接运行原生可执行文件（原生插件工具）。
   #|
   #|调用时，模型参数 JSON 会写入临时文件：
   #|`{args_file}` 会替换为这个文件的带引号路径；如果命令里没有该占位符，

@@ -569,6 +569,8 @@ async fn main {
   @mooncoder.log_append("cli: console_init 完成")
   // 让系统提示里的「当前工作目录」与工具实际执行目录一致（进程 cwd）。
   @mooncoder.set_tool_cwd(@mooncoder.js_get_cwd())
+  // 加载权限规则与组织 Policies（工作区 .mooncoder 与 exe 旁文件），供同步工具路径使用。
+  @mooncoder.load_permission_rules_into_global(@mooncoder.js_get_cwd(), dir, [])
   let args : FixedArray[String] = @mooncoder.physical_argv()
   let mut prompt : String = ""
   let mut selftest = false

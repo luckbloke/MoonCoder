@@ -11,6 +11,7 @@ let summary_test_prefs : UiPrefs = {
   models: [],
   workdir: "",
   dangerous: [],
+  permission_rules: [],
   multi_agent: false,
   auto_verify: false,
   executors: 1,
@@ -21,6 +22,7 @@ let summary_test_prefs : UiPrefs = {
   integration_enabled: Map([]),
   integration_mirror: Map([]),
   integration_values: Map([]),
+  permission_mode: "workspace",
   context: desktop_context_defaults(),
 }
 

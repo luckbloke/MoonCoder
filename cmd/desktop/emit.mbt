@@ -1411,6 +1411,7 @@ fn emit_input_tools(e : EmitCtx) -> Unit {
   let att_ok = content_left + 78.0 <= row_right
   let ws_ok = content_left + 194.0 <= row_right
   let mdl_ok = content_left + 328.0 <= row_right
+  let perm_ok = content_left + 470.0 <= row_right
   let att_rect = if att_ok {
     desktop_rect(content_left + 8.0, btnrow_y, 70.0, 22.0)
   } else {
@@ -1426,8 +1427,14 @@ fn emit_input_tools(e : EmitCtx) -> Unit {
   } else {
     desktop_rect(0.0, 0.0, 0.0, 0.0)
   }
+  let inp_perm_rect = if perm_ok {
+    desktop_rect(content_left + 334.0, btnrow_y, 132.0, 22.0)
+  } else {
+    desktop_rect(0.0, 0.0, 0.0, 0.0)
+  }
   let ws_open = ctx.panel_open.val == 1
   let mdl_open = ctx.panel_open.val == 2
+  let perm_open = ctx.panel_open.val == 3
   if att_ok {
     e.quad(
       att_rect,
@@ -1464,12 +1471,38 @@ fn emit_input_tools(e : EmitCtx) -> Unit {
       if mdl_open { theme.header } else { theme.fg },
     )
   }
+  // 权限胶囊：工作区内修改 / 完全权限（点击展开两项下拉）
+  if perm_ok {
+    let pmode = desktop_permission_mode_normalize(ctx.ui.val.permission_mode)
+    e.quad(
+      inp_perm_rect,
+      if pt_in(inp_perm_rect, hp0) || perm_open {
+        theme.border
+      } else {
+        theme.panel
+      },
+    )
+    e.text(
+      desktop_rect(content_left + 340.0, btnrow_y + 3.0, 120.0, 16.0),
+      "🛡 " + desktop_permission_mode_label(pmode) + " ▾",
+      10.5,
+      if pmode == "full" {
+        theme.accent
+      } else if perm_open {
+        theme.header
+      } else {
+        theme.fg
+      },
+    )
+  }
   // character count + keyboard hint on the right of the tool row（容器内右侧）
   if state.input != "" {
     let count = "\{desktop_char_count(state.input)} 字"
     let count_x = content_left + input_w - desktop_text_width(count, 11.0) - 12.0
     // 放不下（会压到按钮上）就不画
-    let count_floor = if mdl_ok {
+    let count_floor = if perm_ok {
+      content_left + 470.0
+    } else if mdl_ok {
       content_left + 334.0
     } else if ws_ok {
       content_left + 200.0
@@ -1491,13 +1524,13 @@ fn emit_input_tools(e : EmitCtx) -> Unit {
   // 拆分后一度漏了 —— 驱动把它们初始化成零矩形，emit_input_menus 里那段
   // 「注册」又写成 `att_rect: ctx.layout.val.att_rect`（读回自己 = 空操作），
   // 结果附件/工作区/模型三个按钮点不动，模型下拉面板也被定位到 x=0。
-  ctx.layout.val = { ..ctx.layout.val, att_rect, inp_ws_rect, inp_model_rect }
+  ctx.layout.val = { ..ctx.layout.val, att_rect, inp_ws_rect, inp_model_rect, inp_perm_rect }
   // 首次发射时记一行命中区诊断：这三个按钮再「点不动」时，先看日志里
   // 是不是零矩形（未发布 / 宽度不足），比反复重启猜要快得多。
   if !g_input_tools_logged.val {
     g_input_tools_logged.val = true
     @mooncoder.log_append(
-      "input tools: w=\{state.width} input_w=\{input_w} att=\{att_ok} ws=\{ws_ok} mdl=\{mdl_ok}",
+      "input tools: w=\{state.width} input_w=\{input_w} att=\{att_ok} ws=\{ws_ok} mdl=\{mdl_ok} perm=\{perm_ok}",
     )
   }
 }
@@ -1516,11 +1549,16 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
   let sidebar_item_rects : Array[(Int, @primitives.Rect)] = []
   let sidebar_del_rects : Array[(Int, @primitives.Rect)] = []
   let sidebar_toggle_rects : Array[(Int, @primitives.Rect)] = []
+  let sidebar_ws_toggle_rects : Array[(String, @primitives.Rect)] = []
+  let sidebar_ws_new_rects : Array[(String, @primitives.Rect)] = []
   let sidebar_menu_rects : Array[(Int, @primitives.Rect)] = []
   let mut sidebar_new_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut sidebar_new_ws_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut sidebar_search_icon_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   let mut sidebar_refresh_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   let mut sidebar_search_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   if ctx.sidebar_open.val {
+    let mut hover_tip = ""
     let panel_top = toolbar_top + TOOLBAR_H
     let panel_h = (state.height - panel_top - STATUS_H).clamp(min=0.0, max=100000.0)
     e.quad(
@@ -1531,26 +1569,26 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
       desktop_rect(SIDEBAR_W, panel_top, 1.0, panel_h),
       theme.border,
     )
-    // 顶部：整宽「新建会话」按钮（参考 DeepSeek Harness）
-    sidebar_new_rect = desktop_rect(12.0, panel_top + 12.0, SIDEBAR_W - 24.0, 38.0)
+    // ---- 新建会话 ----
+    sidebar_new_rect = desktop_rect(10.0, panel_top + 10.0, SIDEBAR_W - 20.0, 34.0)
     let new_hover = pt_in(sidebar_new_rect, hp0)
     e.quad(
       sidebar_new_rect,
       if new_hover { theme.msg_user_bg } else { theme.bg },
     )
     e.quad(
-      desktop_rect(sidebar_new_rect.left(), sidebar_new_rect.top(), 3.0, 38.0),
+      desktop_rect(sidebar_new_rect.left(), sidebar_new_rect.top(), 3.0, 34.0),
       theme.accent,
     )
     e.text(
-      desktop_rect(sidebar_new_rect.left() + 16.0, panel_top + 21.0, SIDEBAR_W - 50.0, 20.0),
-      "＋  新建会话",
-      13.0,
+      desktop_rect(sidebar_new_rect.left() + 14.0, panel_top + 18.0, SIDEBAR_W - 46.0, 20.0),
+      "＋  新对话",
+      12.5,
       if new_hover { theme.header } else { theme.fg },
     )
-    // 菜单：插件 / 自动化任务 / 更多
+    // ---- 导航：插件 / 自动化任务 / 更多 ----
     let menu_labels : Array[String] = ["◇  插件", "⏱  自动化任务", "⋯  更多"]
-    let mut my = panel_top + 56.0
+    let mut my = panel_top + 50.0
     for mi, label in menu_labels {
       let mr = desktop_rect(12.0, my, SIDEBAR_W - 24.0, 30.0)
       let mh = pt_in(mr, hp0)
@@ -1566,82 +1604,190 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
       sidebar_menu_rects.push((mi, mr))
       my += 32.0
     }
-    // 工作区分组标题 + 刷新
-    let ws_title = "工作区 · " + desktop_basename(ctx.workspace_path.val)
+    // ---- 工作区节标题：搜索 / 新建工作区 / 刷新 ----
     e.text(
-      desktop_rect(16.0, panel_top + 160.0, SIDEBAR_W - 52.0, 18.0),
-      ws_title,
+      desktop_rect(14.0, panel_top + 152.0, SIDEBAR_W - 106.0, 16.0),
+      "工作区",
       10.5,
       theme.dim,
     )
-    sidebar_refresh_rect = desktop_rect(SIDEBAR_W - 34.0, panel_top + 156.0, 24.0, 24.0)
+    sidebar_search_icon_rect = desktop_rect(SIDEBAR_W - 88.0, panel_top + 145.0, 26.0, 24.0)
+    sidebar_new_ws_rect = desktop_rect(SIDEBAR_W - 60.0, panel_top + 145.0, 26.0, 24.0)
+    sidebar_refresh_rect = desktop_rect(SIDEBAR_W - 32.0, panel_top + 145.0, 26.0, 24.0)
+    let search_hover = pt_in(sidebar_search_icon_rect, hp0)
+    if search_hover {
+      e.quad(sidebar_search_icon_rect, theme.msg_user_bg)
+      hover_tip = if desktop_sidebar_search_visible(state) { "收起搜索" } else { "搜索工作区或会话" }
+    }
+    e.text(
+      desktop_rect(SIDEBAR_W - 82.0, panel_top + 148.0, 18.0, 18.0),
+      "⌕",
+      13.0,
+      if state.sidebar_search_focus || search_hover { theme.accent } else { theme.dim },
+    )
+    let newws_hover = pt_in(sidebar_new_ws_rect, hp0)
+    if newws_hover {
+      e.quad(sidebar_new_ws_rect, theme.msg_user_bg)
+      hover_tip = "新建工作区"
+    }
+    e.text(
+      desktop_rect(SIDEBAR_W - 54.0, panel_top + 147.0, 18.0, 18.0),
+      "＋",
+      13.0,
+      if newws_hover { theme.accent } else { theme.dim },
+    )
     let ref_hover = pt_in(sidebar_refresh_rect, hp0)
     if ref_hover {
       e.quad(sidebar_refresh_rect, theme.msg_user_bg)
+      hover_tip = "刷新会话列表"
     }
     e.text(
-      desktop_rect(SIDEBAR_W - 26.0, panel_top + 161.0, 16.0, 16.0),
+      desktop_rect(SIDEBAR_W - 26.0, panel_top + 148.0, 18.0, 18.0),
       "↻",
       12.0,
-      if ref_hover { theme.header } else { theme.dim },
+      if ref_hover { theme.accent } else { theme.dim },
     )
-    // 搜索框
-    sidebar_search_rect = desktop_rect(12.0, panel_top + 184.0, SIDEBAR_W - 24.0, 30.0)
+    // ---- 搜索框（聚焦中或已有搜索词时显示；再点搜索图标收起并清空）----
     let search_focus = state.sidebar_search_focus
-    e.quad(
-      desktop_rect(12.0, panel_top + 184.0, SIDEBAR_W - 24.0, 30.0),
-      theme.bg,
-    )
-    e.quad(
-      desktop_rect(12.0, panel_top + 184.0, SIDEBAR_W - 24.0, 1.0),
-      if search_focus { theme.accent } else { theme.border },
-    )
-    let search_text = if state.sidebar_query == "" { "搜索会话…" } else { state.sidebar_query }
-    e.text(
-      desktop_rect(22.0, panel_top + 191.0, SIDEBAR_W - 48.0, 18.0),
-      search_text,
-      SMALL_SIZE,
-      if state.sidebar_query == "" { theme.dim } else { theme.fg },
-    )
-    if search_focus {
+    if desktop_sidebar_search_visible(state) {
+      sidebar_search_rect = desktop_rect(10.0, panel_top + 172.0, SIDEBAR_W - 20.0, 30.0)
+      e.quad(sidebar_search_rect, theme.bg)
       e.quad(
-        desktop_rect(
-          (22.0 + desktop_text_width(state.sidebar_query, SMALL_SIZE) + 1.0).clamp(min=22.0, max=SIDEBAR_W - 26.0),
-          panel_top + 190.0,
-          1.0,
-          18.0,
-        ),
-        theme.accent,
+        desktop_rect(10.0, panel_top + 172.0, SIDEBAR_W - 20.0, 1.0),
+        if search_focus { theme.accent } else { theme.border },
       )
+      let search_text = if state.sidebar_query == "" { "搜索工作区或会话…" } else { state.sidebar_query }
+      e.text(
+        desktop_rect(20.0, panel_top + 179.0, SIDEBAR_W - 42.0, 18.0),
+        search_text,
+        SMALL_SIZE,
+        if state.sidebar_query == "" { theme.dim } else { theme.fg },
+      )
+      if search_focus {
+        e.quad(
+          desktop_rect(
+            (20.0 + desktop_text_width(state.sidebar_query, SMALL_SIZE) + 1.0).clamp(min=20.0, max=SIDEBAR_W - 24.0),
+            panel_top + 178.0,
+            1.0,
+            18.0,
+          ),
+          theme.accent,
+        )
+      }
     }
     let q = desktop_ascii_lower(state.sidebar_query)
     let sessions = state.sessions
     let collapsed = ctx.sidebar_collapsed.val
-    // 父子排序：主会话后紧跟其子孙会话（任意深度），depth 决定缩进层级。
-    // 折叠父会话会跳过整棵子树；搜索时临时全部展开（不让折叠挡住匹配项）。
-    let visible = desktop_sidebar_order(sessions, state.sidebar_query, collapsed)
+    // 按工作区分组：工作区头可折叠；搜索同时匹配工作区名与会话标题。
+    let rows = desktop_sidebar_rows(
+      sessions,
+      ctx.workspace_path.val,
+      state.sidebar_query,
+      collapsed,
+      ctx.workspace_collapsed.val,
+    )
     let list_rect = desktop_sidebar_list_rect(state)
     let list_top = list_rect.top()
     let list_h = list_rect.size().height()
     let list_bottom = list_top + list_h
-    let visible_rows = desktop_sidebar_visible_rows(state)
-    let max_side_scroll = desktop_sidebar_max_scroll(state, collapsed)
+    let content_h = desktop_sidebar_content_height(rows)
+    let max_side_scroll = ((content_h - list_h).to_int()).clamp(min=0, max=1000000)
     let side_scroll = ctx.sidebar_scroll.val.clamp(min=0, max=max_side_scroll)
     let mut sidebar_track_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
     let mut sidebar_thumb_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
-    let mut sy = list_top
-    let mut skipped = 0
-    for item in visible {
-      let (i, depth) = item
-      let s = sessions[i]
-      let is_child = depth > 0
-      if skipped < side_scroll {
-        skipped += 1
+    let mut sy = list_top - side_scroll.to_double()
+    for row in rows {
+      let rh = if row.kind == 0 {
+        SIDEBAR_GROUP_H
+      } else if row.kind == 2 {
+        SIDEBAR_SUBGROUP_H
+      } else {
+        SIDEBAR_ROW_H
+      }
+      if sy < list_top || sy + rh <= list_top {
+        sy += rh
         continue
       }
       if sy + 46.0 > list_bottom {
         break
       }
+      if row.kind == 2 {
+        // ---- 执行者小组头（点击折叠/展开同一父会话下的多个执行者）----
+        let depth = row.depth
+        let indent = (depth * 14).to_double()
+        let gr = desktop_rect(12.0 + indent, sy, SIDEBAR_W - 20.0 - indent, SIDEBAR_SUBGROUP_H - 2.0)
+        let gh = pt_in(gr, hp0)
+        if gh {
+          e.quad(gr, theme.msg_user_bg)
+        }
+        e.text(
+          desktop_rect(16.0 + indent, sy + 5.0, 14.0, 16.0),
+          if row.collapsed { "▸" } else { "▾" },
+          11.0,
+          if gh { theme.header } else { theme.dim },
+        )
+        e.text(
+          desktop_rect(30.0 + indent, sy + 5.0, SIDEBAR_W - 90.0 - indent, 16.0),
+          row.label,
+          10.5,
+          if gh { theme.header } else { theme.fg },
+        )
+        let cnt = "\{row.count} 名"
+        let cnt_w = desktop_text_width(cnt, 9.5)
+        e.text(
+          desktop_rect(SIDEBAR_W - 18.0 - cnt_w, sy + 5.0, cnt_w + 4.0, 16.0),
+          cnt,
+          9.5,
+          theme.dim,
+        )
+        sidebar_ws_toggle_rects.push((row.key, gr))
+      } else if row.kind == 0 {
+        // ---- 工作区分组头（点击折叠/展开整组） ----
+        let gr = desktop_rect(6.0, sy, SIDEBAR_W - 12.0, SIDEBAR_GROUP_H - 2.0)
+        let gh = pt_in(gr, hp0)
+        if gh {
+          e.quad(gr, theme.msg_user_bg)
+        }
+        e.text(
+          desktop_rect(12.0, sy + 8.0, 14.0, 16.0),
+          if row.collapsed { "▸" } else { "▾" },
+          11.0,
+          if gh { theme.header } else { theme.dim },
+        )
+        e.text(
+          desktop_rect(28.0, sy + 7.0, SIDEBAR_W - 100.0, 18.0),
+          row.label,
+          11.0,
+          if gh { theme.header } else { theme.fg },
+        )
+        let cnt = "\{row.count}"
+        let cnt_w = desktop_text_width(cnt, 9.5)
+        e.text(
+          desktop_rect(SIDEBAR_W - 40.0 - cnt_w, sy + 8.0, cnt_w + 4.0, 16.0),
+          cnt,
+          9.5,
+          theme.dim,
+        )
+        // 工作区头「＋」：在该工作区下新建会话（与数字同一水平中线）。
+        let nbx = SIDEBAR_W - 21.0
+        let nby = sy + 15.0
+        let nbr = desktop_rect(nbx - 10.0, nby - 10.0, 20.0, 20.0)
+        let nbh = pt_in(nbr, hp0)
+        let plus_color = if nbh { theme.accent } else { theme.dim }
+        if nbh {
+          hover_tip = "在「\{row.label}」新建会话"
+        }
+        let arm = 4.0
+        let thick = 1.0
+        e.quad(desktop_rect(nbx - arm, nby - thick * 0.5, arm * 2.0, thick), plus_color)
+        e.quad(desktop_rect(nbx - thick * 0.5, nby - arm, thick, arm * 2.0), plus_color)
+        sidebar_ws_new_rects.push((row.workdir, nbr))
+        sidebar_ws_toggle_rects.push((row.key, gr))
+      } else {
+        let i = row.idx
+        let depth = row.depth
+        let s = sessions[i]
+      let is_child = depth > 0
       let indent = (depth * 14).to_double()
       let r = desktop_rect(8.0 + indent, sy, SIDEBAR_W - 16.0 - indent, 42.0)
       let del_r = desktop_rect(SIDEBAR_W - 34.0, sy + 11.0, 22.0, 20.0)
@@ -1650,7 +1796,7 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
       // 搜索时临时展开，视觉上也显示展开态（▾），但点击仍会改折叠状态。
       let expanded = !desktop_sidebar_collapsed(collapsed, s.id) || q != ""
       let toggle_r = if has_children {
-        desktop_rect(14.0 + indent, sy + 10.0, 16.0, 18.0)
+        desktop_rect(12.0 + indent, sy, 22.0, 42.0)
       } else {
         desktop_rect(0.0, 0.0, 0.0, 0.0)
       }
@@ -1742,14 +1888,18 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
           if pt_in(del_r, hp0) { theme.danger } else { theme.dim },
         )
       }
+      if pt_in(del_r, hp0) {
+        hover_tip = "删除会话"
+      }
       sidebar_item_rects.push((i, r))
       sidebar_del_rects.push((i, del_r))
       if has_children {
         sidebar_toggle_rects.push((s.id, toggle_r))
       }
-      sy += 48.0
+      }
+      sy += rh
     }
-    if sidebar_item_rects.length() == 0 {
+    if rows.length() == 0 {
       e.text(
         desktop_rect(22.0, list_top + 8.0, SIDEBAR_W - 44.0, 18.0),
         if q == "" { "（暂无会话）" } else { "（无匹配会话）" },
@@ -1758,11 +1908,10 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
       )
     }
     // 侧栏会话列表滚动条（与会话区一致：可拖动 / 可点击轨道）
-    if max_side_scroll > 0 && list_h > 0.0 {
+    if max_side_scroll > 0 && list_h > 0.0 && content_h > 0.0 {
       let track_x = SIDEBAR_W - 8.0
       sidebar_track_rect = desktop_rect(track_x, list_top, 4.0, list_h)
-      let thumb_h = (list_h * visible_rows.to_double() / visible.length().to_double())
-        .clamp(min=24.0, max=list_h)
+      let thumb_h = (list_h * list_h / content_h).clamp(min=24.0, max=list_h)
       let ratio = side_scroll.to_double() / max_side_scroll.to_double()
       let thumb_top = list_top + ratio * (list_h - thumb_h)
       sidebar_thumb_rect = desktop_rect(track_x, thumb_top, 4.0, thumb_h)
@@ -1780,6 +1929,10 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
       sidebar_new_rect,
       sidebar_refresh_rect,
       sidebar_search_rect,
+      sidebar_new_ws_rect,
+      sidebar_search_icon_rect,
+      sidebar_ws_toggle_rects,
+      sidebar_ws_new_rects,
       sidebar_menu_rects,
       sidebar_list_rect: desktop_rect(0.0, list_top, SIDEBAR_W, list_h),
       sidebar_track_rect,
@@ -1822,6 +1975,21 @@ fn emit_sidebar(e : EmitCtx) -> Unit {
     } else {
       let lh5 = ctx.layout.val
       ctx.layout.val = { ..lh5, sidebar_more_rects: [] }
+    }
+    // 悬停提示：跟随指针的轻量 tooltip（侧栏「＋」按钮用）。
+    if hover_tip != "" {
+      let tw = desktop_text_width(hover_tip, 10.5)
+      let bw = tw + 16.0
+      let bx = (hp0.x + 14.0).clamp(min=4.0, max=state.width - bw - 4.0)
+      let by = (hp0.y + 16.0).clamp(min=4.0, max=state.height - 26.0)
+      e.quad(desktop_rect(bx - 1.0, by - 1.0, bw + 2.0, 22.0), theme.border)
+      e.quad(desktop_rect(bx, by, bw, 20.0), theme.panel)
+      e.text(
+        desktop_rect(bx + 8.0, by + 4.0, tw + 4.0, 14.0),
+        hover_tip,
+        10.5,
+        theme.fg,
+      )
     }
   }
 }
@@ -2050,7 +2218,8 @@ fn emit_model_menu(e : EmitCtx) -> Unit {
   if ctx.dropdown_open.val {
     let models = ctx.ui.val.models
     let has_global_key = ctx.ui.val.api_key != "" || ctx.fallback_key != ""
-    let rows = desktop_model_menu_rows(models, ctx.ui.val.model, has_global_key)
+    let query = ctx.model_query.val
+    let rows = desktop_model_menu_rows(models, ctx.ui.val.model, has_global_key, query=query)
     let panel_w = 330.0
     let panel_h = desktop_model_menu_height(rows)
     let panel_y = HEADER_H + 4.0
@@ -2063,10 +2232,27 @@ fn emit_model_menu(e : EmitCtx) -> Unit {
       desktop_rect(panel_x, panel_y, panel_w, panel_h),
       theme.input_box,
     )
+    // 顶部搜索框
+    let search_r = desktop_rect(panel_x + 8.0, panel_y + 8.0, panel_w - 16.0, 28.0)
+    e.quad(desktop_rect(search_r.left() - 1.0, search_r.top() - 1.0, search_r.size().width() + 2.0, search_r.size().height() + 2.0), theme.border)
+    e.quad(search_r, theme.msg_user_bg)
+    e.text(
+      desktop_rect(search_r.left() + 10.0, search_r.top() + 5.0, search_r.size().width() - 20.0, 18.0),
+      if query == "" { "搜索模型…" } else { query },
+      SMALL_SIZE,
+      if query == "" { theme.dim } else { theme.fg },
+    )
+    if query != "" {
+      let cw = desktop_text_width(query, SMALL_SIZE)
+      e.quad(
+        desktop_rect((search_r.left() + 10.0 + cw + 1.0).clamp(min=search_r.left() + 10.0, max=search_r.right() - 4.0), search_r.top() + 5.0, 1.0, 18.0),
+        theme.accent,
+      )
+    }
     let item_rects : Array[(Int, @primitives.Rect)] = []
-    let mut ry = panel_y + 6.0
+    let mut ry = panel_y + 44.0
     for row in rows {
-      let rh = if row.kind == 0 { 24.0 } else { 30.0 }
+      let rh = if row.kind == 0 { 24.0 } else if row.kind == 3 { 34.0 } else { 30.0 }
       let item = desktop_rect(panel_x + 4.0, ry, panel_w - 8.0, rh - 2.0)
       let iw = item.size().width()
       if row.kind == 0 {
@@ -2112,19 +2298,35 @@ fn emit_model_menu(e : EmitCtx) -> Unit {
           dot_col,
         )
         let sub_w = desktop_text_width(row.sub, 9.5)
+        let right_pad = if row.selected { 24.0 } else { 8.0 }
         e.text(
-          desktop_rect(item.left() + 24.0, ry + 11.0, iw - 34.0 - sub_w, 18.0),
+          desktop_rect(item.left() + 24.0, ry + 11.0, (iw - 34.0 - sub_w - right_pad).clamp(min=0.0, max=100000.0), 18.0),
           row.label,
           SMALL_SIZE,
           if row.selected { theme.header } else { theme.fg },
         )
         e.text(
-          desktop_rect(item.left() + iw - sub_w - 8.0, ry + 8.0, sub_w + 4.0, 14.0),
+          desktop_rect(item.left() + iw - sub_w - right_pad, ry + 8.0, sub_w + 4.0, 14.0),
           row.sub,
           9.5,
           theme.dim,
         )
+        if row.selected {
+          e.text(
+            desktop_rect(item.left() + iw - 20.0, ry + 7.0, 14.0, 16.0),
+            "✓",
+            11.0,
+            theme.accent,
+          )
+        }
         item_rects.push((row.idx, item))
+      } else if row.kind == 3 {
+        e.text(
+          desktop_rect(item.left() + 10.0, ry + 8.0, iw - 20.0, 18.0),
+          row.label,
+          SMALL_SIZE,
+          theme.dim,
+        )
       } else {
         e.quad(
           desktop_rect(panel_x + 8.0, ry - 3.0, panel_w - 16.0, 1.0),
@@ -2215,7 +2417,8 @@ fn emit_input_menus(e : EmitCtx) -> Unit {
   if ctx.panel_open.val == 2 {
     let models = ctx.ui.val.models
     let has_global_key = ctx.ui.val.api_key != "" || ctx.fallback_key != ""
-    let rows = desktop_model_menu_rows(models, ctx.ui.val.model, has_global_key)
+    let query = ctx.model_query.val
+    let rows = desktop_model_menu_rows(models, ctx.ui.val.model, has_global_key, query=query)
     let panel_w = 330.0
     let panel_h = desktop_model_menu_height(rows)
     let max_x = (state.width - MARGIN - panel_w).clamp(min=MARGIN, max=100000.0)
@@ -2232,11 +2435,36 @@ fn emit_input_menus(e : EmitCtx) -> Unit {
       desktop_rect(panel_x, panel_y, panel_w, panel_h),
       theme.input_box,
     )
+    // 顶部搜索框：按供应商 / 显示名 / 模型 ID 过滤
+    let search_r = desktop_rect(panel_x + 8.0, panel_y + 8.0, panel_w - 16.0, 28.0)
+    e.quad(
+      desktop_rect(search_r.left() - 1.0, search_r.top() - 1.0, search_r.size().width() + 2.0, search_r.size().height() + 2.0),
+      theme.border,
+    )
+    e.quad(search_r, theme.msg_user_bg)
+    e.text(
+      desktop_rect(search_r.left() + 10.0, search_r.top() + 5.0, search_r.size().width() - 20.0, 18.0),
+      if query == "" { "搜索模型…" } else { query },
+      SMALL_SIZE,
+      if query == "" { theme.dim } else { theme.fg },
+    )
+    if query != "" {
+      let cw = desktop_text_width(query, SMALL_SIZE)
+      e.quad(
+        desktop_rect(
+          (search_r.left() + 10.0 + cw + 1.0).clamp(min=search_r.left() + 10.0, max=search_r.right() - 4.0),
+          search_r.top() + 5.0,
+          1.0,
+          18.0,
+        ),
+        theme.accent,
+      )
+    }
     let items : Array[(Int, @primitives.Rect)] = []
     let mut mm_rect = ctx.layout.val.model_manage_rect
-    let mut ry = panel_y + 6.0
+    let mut ry = panel_y + 44.0
     for row in rows {
-      let rh = if row.kind == 0 { 24.0 } else { 30.0 }
+      let rh = if row.kind == 0 { 24.0 } else if row.kind == 3 { 34.0 } else { 30.0 }
       let item = desktop_rect(panel_x + 4.0, ry, panel_w - 8.0, rh - 2.0)
       let iw = item.size().width()
       if row.kind == 0 {
@@ -2282,19 +2510,35 @@ fn emit_input_menus(e : EmitCtx) -> Unit {
           dot_col,
         )
         let sub_w = desktop_text_width(row.sub, 9.5)
+        let right_pad = if row.selected { 24.0 } else { 8.0 }
         e.text(
-          desktop_rect(item.left() + 24.0, ry + 11.0, iw - 34.0 - sub_w, 18.0),
+          desktop_rect(item.left() + 24.0, ry + 11.0, (iw - 34.0 - sub_w - right_pad).clamp(min=0.0, max=100000.0), 18.0),
           row.label,
           SMALL_SIZE,
           if row.selected { theme.header } else { theme.fg },
         )
         e.text(
-          desktop_rect(item.left() + iw - sub_w - 8.0, ry + 8.0, sub_w + 4.0, 14.0),
+          desktop_rect(item.left() + iw - sub_w - right_pad, ry + 8.0, sub_w + 4.0, 14.0),
           row.sub,
           9.5,
           theme.dim,
         )
+        if row.selected {
+          e.text(
+            desktop_rect(item.left() + iw - 20.0, ry + 7.0, 14.0, 16.0),
+            "✓",
+            11.0,
+            theme.accent,
+          )
+        }
         items.push((row.idx, item))
+      } else if row.kind == 3 {
+        e.text(
+          desktop_rect(item.left() + 10.0, ry + 8.0, iw - 20.0, 18.0),
+          row.label,
+          SMALL_SIZE,
+          theme.dim,
+        )
       } else {
         e.quad(
           desktop_rect(panel_x + 8.0, ry - 3.0, panel_w - 16.0, 1.0),
@@ -2318,7 +2562,65 @@ fn emit_input_menus(e : EmitCtx) -> Unit {
       ..l,
       model_panel_items: items,
       model_panel_rect: desktop_rect(panel_x, panel_y, panel_w, panel_h),
+      model_search_rect: search_r,
       model_manage_rect: mm_rect,
+    }
+  }
+  if ctx.panel_open.val == 3 {
+    // 权限模式下拉：两项（工作区内修改 / 完全权限），每项两行说明。
+    let cur = desktop_permission_mode_normalize(ctx.ui.val.permission_mode)
+    let panel_w = 320.0
+    let item_h = 46.0
+    let panel_h = item_h * 2.0 + 8.0
+    let max_x = (state.width - MARGIN - panel_w).clamp(min=MARGIN, max=100000.0)
+    let panel_x = desktop_clamp(ctx.layout.val.inp_perm_rect.left(), MARGIN, max_x)
+    let mut panel_y = input_top - panel_h - 6.0
+    if panel_y < toolbar_top + TOOLBAR_H + 6.0 {
+      panel_y = toolbar_top + TOOLBAR_H + 6.0
+    }
+    e.quad(
+      desktop_rect(panel_x - 1.0, panel_y - 1.0, panel_w + 2.0, panel_h + 2.0),
+      theme.border,
+    )
+    e.quad(
+      desktop_rect(panel_x, panel_y, panel_w, panel_h),
+      theme.input_box,
+    )
+    let items : Array[(Int, @primitives.Rect)] = []
+    let modes = ["workspace", "full"]
+    for i, mode in modes {
+      let r = desktop_rect(
+        panel_x + 4.0,
+        panel_y + 4.0 + i.to_double() * item_h,
+        panel_w - 8.0,
+        item_h - 4.0,
+      )
+      let hovered = pt_in(r, hp0)
+      if mode == cur {
+        e.quad(r, theme.msg_ai_bg)
+        e.quad(desktop_rect(r.left(), r.top(), 3.0, r.size().height()), theme.accent)
+      } else if hovered {
+        e.quad(r, theme.msg_user_bg)
+      }
+      e.text(
+        desktop_rect(r.left() + 12.0, r.top() + 7.0, panel_w - 32.0, 17.0),
+        if mode == "full" { "⚠ 完全权限" } else { "🛡 工作区内修改" },
+        SMALL_SIZE,
+        if mode == cur { theme.header } else { theme.fg },
+      )
+      e.text(
+        desktop_rect(r.left() + 12.0, r.top() + 25.0, panel_w - 32.0, 15.0),
+        desktop_permission_mode_hint(mode),
+        9.5,
+        theme.dim,
+      )
+      items.push((i, r))
+    }
+    let l = ctx.layout.val
+    ctx.layout.val = {
+      ..l,
+      perm_panel_items: items,
+      perm_panel_rect: desktop_rect(panel_x, panel_y, panel_w, panel_h),
     }
   }
   // 输入行三个按钮的命中区由 emit_input_tools 发布，这里不再重复注册。
@@ -2450,13 +2752,29 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
     let theme_rects : Array[(Int, @primitives.Rect)] = []
     let model_rects : Array[(Int, @primitives.Rect)] = []
     let model_del_rects : Array[(Int, @primitives.Rect)] = []
+    let rule_del_rects : Array[(Int, @primitives.Rect)] = []
+    let mut rule_add_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
     let card_edit_rects : Array[(Int, @primitives.Rect)] = []
+    let provider_del_rects : Array[(String, @primitives.Rect)] = []
+    let fetch_rects : Array[(String, @primitives.Rect)] = []
+    let mut form_fetch_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+    let fetch_item_rects : Array[(Int, @primitives.Rect)] = []
+    let mut fetch_all_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+    let mut fetch_close_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
     // 分区切换时清除上一帧的临时命中区，避免悬停在已隐藏控件上。
     ctx.layout.val = {
       ..ctx.layout.val,
       settings_preset_rects: [],
       settings_list_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_fetch_rects: [],
+      settings_form_fetch_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_provider_del_rects: [],
+      settings_fetch_item_rects: [],
+      settings_fetch_all_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      settings_fetch_close_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       settings_toggle_rects: [],
+      settings_rule_del_rects: [],
+      settings_rule_add_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       settings_plugin_toggle_rects: [],
       settings_plugin_reload_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       settings_plugin_open_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
@@ -2623,7 +2941,7 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       e.text(
         desktop_rect(inner_l, cy, inner_w, 16.0),
         if sd.form_new {
-          "选择预设后填写模型 ID 与 Key；留空的字段会回落到全局配置。"
+          "选择预设后点「获取可用模型」从列表挑模型；留空的字段会回落到全局配置。"
         } else {
           "修改后会立即更新列表，保存设置后写入 mooncoder-ui.json。"
         },
@@ -2676,43 +2994,248 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
         let l0 = ctx.layout.val
         ctx.layout.val = { ..l0, settings_preset_rects: presets_rects }
       }
-      // 表单字段：提供商 / 显示名 / 模型 ID / API 地址 / API Key
+      // 表单字段：提供商 / 显示名 / 模型（获取后从列表点选）/ API 地址 / API Key
       let edit_fields : Array[(Int, String, String)] = [
         (14, "提供商名称", sd.edit_provider),
         (10, "显示名（下拉里展示的名字）", sd.edit_name),
-        (11, "模型 ID（请求体里的 model）", sd.edit_model),
+        (11, "模型（从可用模型列表选择）", sd.edit_model),
         (12, "API 地址 base_url", sd.edit_base),
         (13, "API Key（留空 = 免 token 直连，不发送 Authorization）", sd.edit_key),
       ]
       for ef in edit_fields {
         let (fidx, flabel, fval) = ef
-        e.text(
-          desktop_rect(inner_l, cy, inner_w, 14.0),
-          flabel,
-          10.0,
-          theme.dim,
-        )
-        let fr = desktop_rect(inner_l, cy + 17.0, inner_w, 30.0)
-        field_rects.push((fidx, fr))
-        let fshow = if fidx == 13 && sd.field != fidx { desktop_mask_key(fval) } else { fval }
-        let placeholder = match fidx {
-          14 => "例如 Z.ai / DeepSeek / 自定义"
-          10 => "例如 智谱-快速版"
-          11 => "例如 glm-5.3-flash"
-          12 => "例如 https://api.z.ai/api/coding/paas/v4"
-          _ => "例如 sk-…"
+        if fidx == 11 {
+          // ---- 模型：点「获取可用模型」请求 /models，再从列表点选（不再手输模型 ID）----
+          e.text(
+            desktop_rect(inner_l, cy, inner_w, 14.0),
+            flabel,
+            10.0,
+            theme.dim,
+          )
+          let row_y = cy + 17.0
+          let ffetch_w = 122.0
+          let fbox_w = inner_w - ffetch_w - 8.0
+          let fbox = desktop_rect(inner_l, row_y, fbox_w, 30.0)
+          e.quad(fbox, theme.input_box)
+          e.quad(desktop_rect(inner_l, row_y, 1.0, 30.0), theme.border)
+          if sd.edit_model.trim() != "" {
+            e.quad(
+              desktop_rect(inner_l + 10.0, row_y + 7.0, 16.0, 16.0),
+              theme.accent,
+            )
+            e.text(
+              desktop_rect(inner_l + 13.0, row_y + 8.0, 12.0, 14.0),
+              "✓",
+              10.0,
+              desktop_c(255, 255, 255),
+            )
+            e.text(
+              desktop_rect(inner_l + 32.0, row_y + 7.0, fbox_w - 40.0, 16.0),
+              sd.edit_model,
+              SMALL_SIZE,
+              theme.fg,
+            )
+          } else {
+            e.text(
+              desktop_rect(inner_l + 12.0, row_y + 7.0, fbox_w - 20.0, 16.0),
+              "请点击「获取可用模型」后从列表选择",
+              SMALL_SIZE,
+              theme.dim,
+            )
+          }
+          let ffetch_r = desktop_rect(
+            inner_l + inner_w - ffetch_w,
+            row_y,
+            ffetch_w,
+            30.0,
+          )
+          form_fetch_rect = ffetch_r
+          let form_fetching = sd.fetch_loading
+          let ffh = pt_in(ffetch_r, hp0)
+          e.quad(
+            ffetch_r,
+            if form_fetching {
+              theme.msg_user_bg
+            } else if ffh {
+              theme.header
+            } else {
+              theme.accent
+            },
+          )
+          e.text(
+            desktop_rect(
+              ffetch_r.left() + 14.0,
+              row_y + 7.0,
+              ffetch_w - 20.0,
+              16.0,
+            ),
+            if form_fetching {
+              "获取中…"
+            } else if sd.fetch_ids.length() > 0 {
+              "重新获取"
+            } else {
+              "获取可用模型"
+            },
+            11.0,
+            if form_fetching { theme.dim } else { desktop_c(255, 255, 255) },
+          )
+          if sd.fetch_open {
+            let frows_total = sd.fetch_ids.length()
+            let frows_visible = frows_total.clamp(min=1, max=8)
+            let fpanel_h = desktop_settings_fetch_panel_height(frows_total)
+            let fy = cy + 55.0
+            let fpanel = desktop_rect(inner_l, fy, inner_w, fpanel_h)
+            e.quad(fpanel, theme.msg_user_bg)
+            e.quad(
+              desktop_rect(inner_l, fy, 3.0, fpanel_h),
+              if sd.fetch_loading { theme.border } else { theme.accent },
+            )
+            let fhead = if sd.fetch_loading {
+              "获取可用模型 · 正在请求 \{sd.fetch_base}/models …"
+            } else if frows_total > 0 {
+              "可用模型 · \{sd.fetch_provider} · 共 \{frows_total} 个" +
+              (if frows_total > 8 { "（显示前 8 个）" } else { "" })
+            } else {
+              "获取可用模型 · \{sd.fetch_provider} · 未获取到模型"
+            }
+            e.text(
+              desktop_rect(inner_l + 14.0, fy + 10.0, inner_w - 28.0, 18.0),
+              fhead,
+              11.0,
+              theme.fg,
+            )
+            if sd.fetch_loading || frows_total == 0 {
+              let fmsg = if sd.fetch_loading {
+                "正在连接 \{sd.fetch_base}，请稍候…"
+              } else if sd.fetch_note != "" {
+                "失败原因：\{sd.fetch_note}"
+              } else {
+                "接口没有返回任何模型"
+              }
+              e.text(
+                desktop_rect(inner_l + 14.0, fy + 40.0, inner_w - 28.0, 18.0),
+                fmsg,
+                10.5,
+                if sd.fetch_loading { theme.dim } else { theme.danger },
+              )
+            } else {
+              let fshow = frows_total.clamp(min=1, max=8)
+              let mut fry = fy + 40.0
+              for i in 0..<fshow {
+                let frr = desktop_rect(inner_l + 12.0, fry, inner_w - 24.0, 28.0)
+                let mid_i = sd.fetch_ids[i]
+                let on_i = sd.edit_model == mid_i
+                if pt_in(frr, hp0) {
+                  e.quad(frr, theme.border)
+                }
+                let fbox_i = desktop_rect(frr.left() + 6.0, fry + 6.0, 16.0, 16.0)
+                e.quad(fbox_i, if on_i { theme.accent } else { theme.input_box })
+                if on_i {
+                  e.text(
+                    desktop_rect(fbox_i.left() + 3.0, fry + 7.0, 12.0, 14.0),
+                    "✓",
+                    10.0,
+                    desktop_c(255, 255, 255),
+                  )
+                }
+                let mname_i = if i < sd.fetch_names.length() && sd.fetch_names[i] != "" {
+                  sd.fetch_names[i]
+                } else {
+                  mid_i
+                }
+                e.text(
+                  desktop_rect(frr.left() + 30.0, fry + 5.0, inner_w - 290.0, 18.0),
+                  mname_i,
+                  11.0,
+                  if on_i { theme.fg } else { theme.dim },
+                )
+                e.text(
+                  desktop_rect(frr.left() + inner_w - 250.0, fry + 6.0, 200.0, 16.0),
+                  mid_i,
+                  9.5,
+                  theme.dim,
+                )
+                fetch_item_rects.push((i, frr))
+                fry += 32.0
+              }
+            }
+            let fbtn_y = fy + 40.0 + frows_visible.to_double() * 32.0 + 4.0
+            let fclose_w = 84.0
+            fetch_close_rect = desktop_rect(
+              inner_l + inner_w - 12.0 - fclose_w,
+              fbtn_y,
+              fclose_w,
+              30.0,
+            )
+            let fhint = if sd.fetch_loading {
+              "正在获取可用模型…"
+            } else if frows_total > 0 {
+              if sd.edit_model.trim() != "" {
+                "点击模型行切换 · 当前已选 \{sd.edit_model}"
+              } else {
+                "点击模型行即选中并填入模型 ID"
+              }
+            } else {
+              "可修改下方 API 地址 / Key 后点「重新获取」"
+            }
+            e.text(
+              desktop_rect(
+                inner_l + 14.0,
+                fbtn_y + 7.0,
+                inner_w - fclose_w - 50.0,
+                16.0,
+              ),
+              fhint,
+              10.0,
+              theme.dim,
+            )
+            e.quad(
+              fetch_close_rect,
+              if pt_in(fetch_close_rect, hp0) { theme.border } else { theme.msg_ai_bg },
+            )
+            e.text(
+              desktop_rect(
+                fetch_close_rect.left() + 26.0,
+                fbtn_y + 7.0,
+                fclose_w - 34.0,
+                18.0,
+              ),
+              "收起",
+              11.0,
+              theme.fg,
+            )
+            cy += 66.0 + fpanel_h
+          } else {
+            cy += 58.0
+          }
+        } else {
+          e.text(
+            desktop_rect(inner_l, cy, inner_w, 14.0),
+            flabel,
+            10.0,
+            theme.dim,
+          )
+          let fr = desktop_rect(inner_l, cy + 17.0, inner_w, 30.0)
+          field_rects.push((fidx, fr))
+          let fshow = if fidx == 13 && sd.field != fidx { desktop_mask_key(fval) } else { fval }
+          let placeholder = match fidx {
+            14 => "例如 Z.ai / DeepSeek / 自定义"
+            10 => "例如 智谱-快速版"
+            12 => "例如 https://api.z.ai/api/coding/paas/v4"
+            _ => "例如 sk-…"
+          }
+          e.input_field(
+            fr,
+            fshow,
+            fval,
+            sd.field_caret,
+            sd.field_anchor,
+            sd.field == fidx,
+            placeholder,
+            SMALL_SIZE,
+          )
+          cy += 58.0
         }
-        e.input_field(
-          fr,
-          fshow,
-          fval,
-          sd.field_caret,
-          sd.field_anchor,
-          sd.field == fidx,
-          placeholder,
-          SMALL_SIZE,
-        )
-        cy += 58.0
       }
       e.text(
         desktop_rect(inner_l, cy, inner_w, 18.0),
@@ -2747,7 +3270,7 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       )
       cy += 44.0
     } else {
-      // ---- 提供商 / 模型卡片列表 ----
+      // ---- 提供商 / 模型卡片（按供应商分组）----
       let configured_count = Ref(0)
       let inherited_count = Ref(0)
       for m in sd.models {
@@ -2758,14 +3281,14 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
         }
       }
       e.text(
-        desktop_rect(inner_l, cy, inner_w - 140.0, 18.0),
+        desktop_rect(inner_l, cy, inner_w - 180.0, 18.0),
         "模型与提供商 · \{sd.models.length()} 个模型",
         12.0,
         theme.fg,
       )
       e.text(
-        desktop_rect(inner_l, cy + 19.0, inner_w - 140.0, 16.0),
-        "\{configured_count.val} 个使用独立 Key · \{inherited_count.val} 个跟随全局 Key · 点击卡片切换当前模型",
+        desktop_rect(inner_l, cy + 19.0, inner_w - 180.0, 16.0),
+        "\{configured_count.val} 个使用独立 Key · \{inherited_count.val} 个跟随全局 Key · 点击模型行切换当前模型",
         10.0,
         theme.dim,
       )
@@ -2777,144 +3300,426 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
         if add_hover { theme.header } else { theme.accent },
       )
       e.text(
-        desktop_rect(add_rect.left() + 18.0, cy + 9.0, add_w - 24.0, 18.0),
+        desktop_rect(add_rect.left() + 14.0, cy + 9.0, add_w - 18.0, 18.0),
         "＋ 添加提供商",
         11.0,
         desktop_c(255, 255, 255),
       )
       cy += 36.0
-      let max_visible = 6
-      let total_models = sd.models.length()
-      let start = sd.list_scroll.clamp(min=0, max=(total_models - 1).clamp(min=0, max=10000))
-      let end = (start + max_visible).clamp(min=0, max=total_models)
-      let list_top = cy
-      for mi in start..<end {
-        let m = sd.models[mi]
-        let m_name = desktop_model_display(m)
-        let m_base = desktop_model_field(m, "base_url")
-        let m_key = desktop_model_field(m, "api_key")
-        let m_model = desktop_model_field(m, "model")
-        let provider = desktop_model_provider(m)
-        let inherited = m_key == "" && (ctx.ui.val.api_key != "" || ctx.fallback_key != "")
-        let status_txt = if m_key != "" { "已配置 Key" } else if inherited { "跟随全局 Key" } else { "未配置 Key" }
-        let status_col = if m_key != "" {
-          desktop_c(22, 163, 74)
-        } else if inherited {
-          theme.sys
-        } else {
-          desktop_c(220, 38, 38)
-        }
-        let r = desktop_rect(inner_l, cy, inner_w, 54.0)
-        let edit_r = desktop_rect(inner_l + inner_w - 108.0, cy + 15.0, 48.0, 24.0)
-        let del_r = desktop_rect(inner_l + inner_w - 54.0, cy + 15.0, 48.0, 24.0)
-        let selected = m_name == sd.model
-        let hovered = pt_in(r, hp0)
-        e.quad(
-          r,
-          if selected { theme.msg_ai_bg } else if hovered { theme.msg_user_bg } else { theme.input_box },
-        )
-        e.quad(
-          desktop_rect(r.left(), r.top(), 3.0, 54.0),
-          if selected { theme.accent } else { theme.border },
-        )
-        // provider initial tile
-        let tile = desktop_rect(r.left() + 12.0, cy + 12.0, 30.0, 30.0)
-        e.quad(tile, if selected { theme.accent } else { theme.panel })
-        let initial = if provider != "" {
-          @mooncoder.js_substr(provider, 0, 1)
-        } else {
-          "M"
-        }
+      let groups = desktop_provider_groups(sd.models)
+      if groups.length() == 0 {
         e.text(
-          desktop_rect(tile.left() + 9.0, cy + 18.0, 18.0, 18.0),
-          initial,
-          13.0,
-          if selected { desktop_c(255, 255, 255) } else { theme.header },
-        )
-        e.text(
-          desktop_rect(r.left() + 52.0, cy + 6.0, 220.0, 14.0),
-          provider,
-          10.0,
-          if selected { theme.header } else { theme.dim },
-        )
-        e.text(
-          desktop_rect(r.left() + 52.0, cy + 21.0, inner_w - 280.0, 18.0),
-          m_name,
-          SMALL_SIZE,
-          if selected { theme.header } else { theme.fg },
-        )
-        let sub = if m_model != "" && m_model != m_name {
-          m_model + "  ·  " + (if m_base == "" { "全局端点" } else { m_base })
-        } else if m_base != "" {
-          m_base
-        } else {
-          "使用全局端点"
-        }
-        e.text(
-          desktop_rect(r.left() + 52.0, cy + 39.0, inner_w - 280.0, 12.0),
-          sub,
-          9.5,
+          desktop_rect(inner_l, cy, inner_w, 36.0),
+          "（暂无模型，点击右上角「＋ 添加提供商」开始配置）",
+          11.0,
           theme.dim,
         )
-        e.quad(
-          desktop_rect(r.left() + inner_w - 220.0, cy + 8.0, 6.0, 6.0),
-          status_col,
-        )
-        e.text(
-          desktop_rect(r.left() + inner_w - 210.0, cy + 4.0, 100.0, 14.0),
-          status_txt,
-          9.5,
-          status_col,
-        )
-        if selected {
-          e.text(
-            desktop_rect(r.left() + inner_w - 220.0, cy + 32.0, 100.0, 14.0),
-            "● 当前使用",
-            9.5,
-            theme.accent,
-          )
-        }
-        let eh = pt_in(edit_r, hp0)
-        e.quad(edit_r, if eh { theme.header } else { theme.border })
-        e.text(
-          desktop_rect(edit_r.left() + 8.0, cy + 20.0, 40.0, 16.0),
-          "编辑",
-          11.0,
-          if eh { desktop_c(255, 255, 255) } else { theme.fg },
-        )
-        let dh = pt_in(del_r, hp0)
-        e.quad(del_r, if dh { theme.danger } else { theme.border })
-        e.text(
-          desktop_rect(del_r.left() + 8.0, cy + 20.0, 40.0, 16.0),
-          "删除",
-          11.0,
-          if dh { desktop_c(255, 255, 255) } else { theme.danger },
-        )
-        model_rects.push((mi, r))
-        card_edit_rects.push((mi, edit_r))
-        model_del_rects.push((mi, del_r))
-        cy += 58.0
-      }
-      let list_rect = desktop_rect(inner_l, list_top, inner_w, (cy - list_top).clamp(min=0.0, max=100000.0))
-      if total_models > max_visible {
-        e.text(
-          desktop_rect(inner_l, cy + 4.0, inner_w, 18.0),
-          "滚轮查看更多 · \{start + 1}–\{end} / \{total_models}",
-          10.0,
-          theme.dim,
-        )
-        cy += 24.0
+        cy += 44.0
       } else {
-        e.text(
-          desktop_rect(inner_l, cy + 4.0, inner_w, 18.0),
-          "提示：编辑里可以改 Key / 端点；删除后不会影响其他条目。",
-          10.0,
-          theme.dim,
-        )
-        cy += 24.0
+        for g in groups {
+          let provider = g.name
+          // 代表条目：组内当前选中的模型，否则取第一条（端点 / Key 状态取它）
+          let mut rep_idx = g.indices[0]
+          for mi in g.indices {
+            if desktop_model_display(sd.models[mi]) == sd.model {
+              rep_idx = mi
+            }
+          }
+          let rep_model = sd.models[rep_idx]
+          let rep_key = desktop_model_field(rep_model, "api_key")
+          let inherited = rep_key == "" && (ctx.ui.val.api_key != "" || ctx.fallback_key != "")
+          let status_txt = if rep_key != "" {
+            "已配置 Key"
+          } else if inherited {
+            "跟随全局 Key"
+          } else {
+            "未配置 Key"
+          }
+          let status_col = if rep_key != "" {
+            desktop_c(22, 163, 74)
+          } else if inherited {
+            theme.sys
+          } else {
+            desktop_c(220, 38, 38)
+          }
+          let fetch_here = sd.fetch_open && sd.fetch_provider == provider
+          let fetch_rows_total = if fetch_here { sd.fetch_ids.length() } else { 0 }
+          let card_h = desktop_provider_card_height(
+            g.indices.length(),
+            fetch_here,
+            fetch_rows_total,
+          )
+          let card_top = cy
+          let card = desktop_rect(inner_l, card_top, inner_w, card_h)
+          let mut group_selected = false
+          for mi in g.indices {
+            if desktop_model_display(sd.models[mi]) == sd.model {
+              group_selected = true
+            }
+          }
+          e.quad(card, theme.input_box)
+          e.quad(
+            desktop_rect(inner_l, card_top, 3.0, card_h),
+            if group_selected { theme.accent } else { theme.border },
+          )
+          // ---- 卡片头部：供应商 tile / 名称 / 状态点 + 编辑 / 删除 ----
+          let hy = card_top + 8.0
+          let tile = desktop_rect(inner_l + 12.0, hy + 4.0, 26.0, 26.0)
+          e.quad(tile, if group_selected { theme.accent } else { theme.panel })
+          let initial = if provider != "" {
+            @mooncoder.js_substr(provider, 0, 1)
+          } else {
+            "M"
+          }
+          e.text(
+            desktop_rect(tile.left() + 8.0, hy + 9.0, 16.0, 16.0),
+            initial,
+            12.0,
+            if group_selected { desktop_c(255, 255, 255) } else { theme.header },
+          )
+          e.text(
+            desktop_rect(tile.right() + 8.0, hy + 3.0, inner_w - 220.0, 18.0),
+            provider,
+            SMALL_SIZE,
+            theme.fg,
+          )
+          let pname_w = desktop_text_width(provider, SMALL_SIZE)
+          let dot_x = (tile.right() + 16.0 + pname_w + 6.0).clamp(
+            min=tile.right() + 12.0,
+            max=inner_l + inner_w - 180.0,
+          )
+          e.quad(desktop_rect(dot_x, hy + 11.0, 6.0, 6.0), status_col)
+          e.text(
+            desktop_rect(dot_x + 10.0, hy + 5.0, 90.0, 16.0),
+            status_txt,
+            9.5,
+            status_col,
+          )
+          let pedit_r = desktop_rect(inner_l + inner_w - 112.0, hy + 3.0, 48.0, 24.0)
+          let pdel_r = desktop_rect(inner_l + inner_w - 58.0, hy + 3.0, 48.0, 24.0)
+          let peh = pt_in(pedit_r, hp0)
+          e.quad(pedit_r, if peh { theme.header } else { theme.border })
+          e.text(
+            desktop_rect(pedit_r.left() + 10.0, hy + 8.0, 34.0, 16.0),
+            "编辑",
+            11.0,
+            if peh { desktop_c(255, 255, 255) } else { theme.fg },
+          )
+          let pdh = pt_in(pdel_r, hp0)
+          e.quad(pdel_r, if pdh { theme.danger } else { theme.border })
+          e.text(
+            desktop_rect(pdel_r.left() + 10.0, hy + 8.0, 34.0, 16.0),
+            "删除",
+            11.0,
+            if pdh { desktop_c(255, 255, 255) } else { theme.danger },
+          )
+          card_edit_rects.push((rep_idx, pedit_r))
+          provider_del_rects.push((provider, pdel_r))
+          // ---- API 密钥行 ----
+          let ky = card_top + 42.0
+          e.quad(
+            desktop_rect(inner_l + 12.0, ky, inner_w - 24.0, 26.0),
+            theme.msg_user_bg,
+          )
+          e.text(
+            desktop_rect(inner_l + 22.0, ky + 5.0, 64.0, 16.0),
+            "API 密钥",
+            10.0,
+            theme.dim,
+          )
+          let key_txt = if rep_key != "" {
+            desktop_mask_key(rep_key)
+          } else if inherited {
+            "跟随全局 Key"
+          } else {
+            "未配置（点模型「编辑」填写）"
+          }
+          e.text(
+            desktop_rect(inner_l + 90.0, ky + 5.0, inner_w - 116.0, 16.0),
+            key_txt,
+            10.0,
+            if rep_key != "" { theme.fg } else { theme.dim },
+          )
+          // ---- 模型列表头：数量 + 获取可用模型 ----
+          let mh = card_top + 72.0
+          e.text(
+            desktop_rect(inner_l + 14.0, mh + 7.0, 140.0, 16.0),
+            "模型 · \{g.indices.length()} 个",
+            11.0,
+            theme.dim,
+          )
+          let fetch_w = 116.0
+          let fetch_r = desktop_rect(
+            inner_l + inner_w - 12.0 - fetch_w,
+            mh + 2.0,
+            fetch_w,
+            26.0,
+          )
+          let fetching_here = sd.fetch_loading && sd.fetch_provider == provider
+          let fetch_hover = pt_in(fetch_r, hp0)
+          e.quad(
+            fetch_r,
+            if fetching_here {
+              theme.msg_user_bg
+            } else if fetch_hover {
+              theme.header
+            } else {
+              theme.border
+            },
+          )
+          e.text(
+            desktop_rect(fetch_r.left() + 12.0, mh + 8.0, fetch_w - 16.0, 16.0),
+            if fetching_here { "获取中…" } else { "获取可用模型" },
+            10.5,
+            if fetching_here {
+              theme.dim
+            } else if fetch_hover {
+              desktop_c(255, 255, 255)
+            } else {
+              theme.accent
+            },
+          )
+          fetch_rects.push((provider, fetch_r))
+          // ---- 模型行：选择 / 编辑 / 删除 ----
+          let mut my = card_top + 104.0
+          for mi in g.indices {
+            let m = sd.models[mi]
+            let m_name = desktop_model_display(m)
+            let m_base = desktop_model_field(m, "base_url")
+            let m_key = desktop_model_field(m, "api_key")
+            let m_model = desktop_model_field(m, "model")
+            let selected = m_name == sd.model
+            let r = desktop_rect(inner_l + 10.0, my + 2.0, inner_w - 20.0, 46.0)
+            let edit_r = desktop_rect(r.right() - 108.0, my + 13.0, 48.0, 24.0)
+            let del_r = desktop_rect(r.right() - 54.0, my + 13.0, 48.0, 24.0)
+            let hovered = pt_in(r, hp0)
+            e.quad(
+              r,
+              if selected {
+                theme.msg_ai_bg
+              } else if hovered {
+                theme.msg_user_bg
+              } else {
+                theme.input_box
+              },
+            )
+            if selected {
+              e.quad(desktop_rect(r.left(), r.top(), 3.0, 46.0), theme.accent)
+            }
+            let dot_col = if m_key != "" {
+              desktop_c(22, 163, 74)
+            } else if ctx.ui.val.api_key != "" || ctx.fallback_key != "" {
+              theme.sys
+            } else {
+              desktop_c(220, 38, 38)
+            }
+            e.quad(desktop_rect(r.left() + 10.0, my + 22.0, 6.0, 6.0), dot_col)
+            e.text(
+              desktop_rect(r.left() + 24.0, my + 7.0, inner_w - 250.0, 18.0),
+              m_name,
+              SMALL_SIZE,
+              if selected { theme.header } else { theme.fg },
+            )
+            let sub = if m_model != "" && m_model != m_name {
+              m_model + "  ·  " + (if m_base == "" { "全局端点" } else { m_base })
+            } else if m_base != "" {
+              m_base
+            } else {
+              "使用全局端点"
+            }
+            e.text(
+              desktop_rect(r.left() + 24.0, my + 25.0, inner_w - 250.0, 14.0),
+              sub,
+              9.5,
+              theme.dim,
+            )
+            if selected {
+              e.text(
+                desktop_rect(edit_r.left() - 72.0, my + 17.0, 66.0, 16.0),
+                "● 当前使用",
+                9.5,
+                theme.accent,
+              )
+            }
+            let eh = pt_in(edit_r, hp0)
+            e.quad(edit_r, if eh { theme.header } else { theme.border })
+            e.text(
+              desktop_rect(edit_r.left() + 10.0, my + 17.0, 34.0, 16.0),
+              "编辑",
+              11.0,
+              if eh { desktop_c(255, 255, 255) } else { theme.fg },
+            )
+            let dh = pt_in(del_r, hp0)
+            e.quad(del_r, if dh { theme.danger } else { theme.border })
+            e.text(
+              desktop_rect(del_r.left() + 10.0, my + 17.0, 34.0, 16.0),
+              "删除",
+              11.0,
+              if dh { desktop_c(255, 255, 255) } else { theme.danger },
+            )
+            model_rects.push((mi, r))
+            card_edit_rects.push((mi, edit_r))
+            model_del_rects.push((mi, del_r))
+            my += 50.0
+          }
+          // ---- 该供应商的内嵌「获取可用模型」结果面板 ----
+          if fetch_here {
+            let fy = my + 12.0
+            let rows_total = sd.fetch_ids.length()
+            let rows_visible = rows_total.clamp(min=1, max=8)
+            let panel_h = desktop_settings_fetch_panel_height(rows_total)
+            e.quad(
+              desktop_rect(inner_l + 10.0, fy, inner_w - 20.0, panel_h),
+              theme.msg_user_bg,
+            )
+            e.quad(
+              desktop_rect(inner_l + 10.0, fy, 3.0, panel_h),
+              if sd.fetch_loading { theme.border } else { theme.accent },
+            )
+            let head = if sd.fetch_loading {
+              "获取可用模型 · 正在请求 \{sd.fetch_base}/models …"
+            } else if rows_total > 0 {
+              "获取可用模型 · \{sd.fetch_provider} · 共 \{rows_total} 个" +
+              (if rows_total > 8 { "（显示前 8 个，其余已自动勾选）" } else { "" })
+            } else {
+              "获取可用模型 · \{sd.fetch_provider} · 未获取到模型"
+            }
+            e.text(
+              desktop_rect(inner_l + 24.0, fy + 10.0, inner_w - 48.0, 18.0),
+              head,
+              11.0,
+              theme.fg,
+            )
+            if sd.fetch_loading || rows_total == 0 {
+              let msg = if sd.fetch_loading {
+                "正在连接 \{sd.fetch_base}，请稍候…"
+              } else if sd.fetch_note != "" {
+                "失败原因：\{sd.fetch_note}"
+              } else {
+                "接口没有返回任何模型"
+              }
+              e.text(
+                desktop_rect(inner_l + 24.0, fy + 46.0, inner_w - 60.0, 18.0),
+                msg,
+                10.5,
+                if sd.fetch_loading { theme.dim } else { theme.danger },
+              )
+            } else {
+              let show = rows_total.clamp(min=1, max=8)
+              let mut ry = fy + 40.0
+              for i in 0..<show {
+                let rr = desktop_rect(inner_l + 22.0, ry, inner_w - 44.0, 28.0)
+                let on = i < sd.fetch_checked.length() && sd.fetch_checked[i]
+                if pt_in(rr, hp0) {
+                  e.quad(rr, theme.border)
+                }
+                let box = desktop_rect(rr.left() + 6.0, ry + 6.0, 16.0, 16.0)
+                e.quad(box, if on { theme.accent } else { theme.input_box })
+                if on {
+                  e.text(
+                    desktop_rect(box.left() + 4.0, ry + 7.0, 12.0, 14.0),
+                    "✓",
+                    10.0,
+                    desktop_c(255, 255, 255),
+                  )
+                }
+                let nm = if i < sd.fetch_names.length() && sd.fetch_names[i] != "" {
+                  sd.fetch_names[i]
+                } else {
+                  sd.fetch_ids[i]
+                }
+                e.text(
+                  desktop_rect(rr.left() + 30.0, ry + 5.0, inner_w - 290.0, 18.0),
+                  nm,
+                  11.0,
+                  if on { theme.fg } else { theme.dim },
+                )
+                e.text(
+                  desktop_rect(rr.left() + inner_w - 250.0, ry + 6.0, 200.0, 16.0),
+                  sd.fetch_ids[i],
+                  9.5,
+                  theme.dim,
+                )
+                fetch_item_rects.push((i, rr))
+                ry += 32.0
+              }
+            }
+            let btn_y = fy + 40.0 + rows_visible.to_double() * 32.0 + 4.0
+            let add_sel_w = 140.0
+            let close_w = 80.0
+            fetch_all_rect = desktop_rect(
+              inner_l + inner_w - add_sel_w - 24.0,
+              btn_y,
+              add_sel_w,
+              30.0,
+            )
+            fetch_close_rect = desktop_rect(
+              fetch_all_rect.left() - 8.0 - close_w,
+              btn_y,
+              close_w,
+              30.0,
+            )
+            let mut picked = 0
+            for c in sd.fetch_checked {
+              if c {
+                picked += 1
+              }
+            }
+            let can_add = rows_total > 0 && !sd.fetch_loading
+            let all_hover = can_add && pt_in(fetch_all_rect, hp0)
+            e.quad(
+              fetch_all_rect,
+              if !can_add {
+                theme.input_box
+              } else if all_hover {
+                theme.header
+              } else {
+                theme.accent
+              },
+            )
+            e.text(
+              desktop_rect(
+                fetch_all_rect.left() + 18.0,
+                btn_y + 7.0,
+                add_sel_w - 24.0,
+                18.0,
+              ),
+              "添加所选 (\{picked})",
+              11.0,
+              if !can_add { theme.dim } else { desktop_c(255, 255, 255) },
+            )
+            e.quad(
+              fetch_close_rect,
+              if pt_in(fetch_close_rect, hp0) { theme.border } else { theme.msg_ai_bg },
+            )
+            e.text(
+              desktop_rect(
+                fetch_close_rect.left() + 22.0,
+                btn_y + 7.0,
+                close_w - 26.0,
+                18.0,
+              ),
+              "关闭",
+              11.0,
+              theme.fg,
+            )
+          }
+          cy += card_h + 10.0
+        }
       }
+      e.text(
+        desktop_rect(inner_l, cy + 4.0, inner_w, 18.0),
+        "提示：编辑里可以改 Key / 端点；删除后不会影响其他条目。",
+        10.0,
+        theme.dim,
+      )
+      cy += 24.0
       let l1 = ctx.layout.val
-      ctx.layout.val = { ..l1, settings_list_rect: list_rect }
+      ctx.layout.val = {
+        ..l1,
+        settings_fetch_rects: fetch_rects,
+        settings_provider_del_rects: provider_del_rects,
+      }
     }
     }
     // ---- 权限分区（危险工具确认开关）----
@@ -2927,7 +3732,7 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       )
       e.text(
         desktop_rect(inner_l, cy + 17.0, inner_w, 14.0),
-        "开启后，下列工具执行前会弹窗确认（可永久放行单个会话）。",
+        "开启后，下列工具执行前会弹窗确认（可永久放行单个会话）；运行脚本与插件工具始终需确认。",
         10.0,
         theme.dim,
       )
@@ -2977,6 +3782,102 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       ctx.layout.val = {
         ..ctx.layout.val,
         settings_toggle_rects: toggle_rects,
+      }
+      // ---- 权限规则：列表（空态）+ 输入行 + 提示 ----
+      cy += 14.0
+      e.text(
+        desktop_rect(inner_l, cy, inner_w, 16.0),
+        "权限规则",
+        12.0,
+        theme.dim,
+      )
+      e.text(
+        desktop_rect(inner_l, cy + 17.0, inner_w, 14.0),
+        "按顺序匹配，最后命中生效 · 格式：allow|ask|deny <tool> <pattern>",
+        10.0,
+        theme.dim,
+      )
+      e.text(
+        desktop_rect(inner_l, cy + 33.0, inner_w, 14.0),
+        "pattern 留空表示匹配所有参数；例：deny run_command rd /s",
+        10.0,
+        theme.dim,
+      )
+      cy += 52.0
+      if sd.permission_rules.length() == 0 {
+        let r = desktop_rect(inner_l, cy, inner_w, 30.0)
+        e.quad(r, theme.input_box)
+        e.text(
+          desktop_rect(inner_l + 12.0, cy + 7.0, inner_w - 24.0, 16.0),
+          "尚未配置权限规则",
+          10.5,
+          theme.dim,
+        )
+      } else {
+        for ri, rule_text in sd.permission_rules {
+          let r = desktop_rect(inner_l, cy, inner_w, 30.0)
+          let rh = pt_in(r, hp0)
+          e.quad(r, if rh { theme.msg_user_bg } else { theme.input_box })
+          let shown = if rule_text.length() > 80 {
+            @mooncoder.js_substr(rule_text, 0, 80) + "…"
+          } else {
+            rule_text
+          }
+          let del_r = desktop_rect(inner_l + inner_w - 12.0 - 50.0, cy + 4.0, 50.0, 22.0)
+          e.text(
+            desktop_rect(inner_l + 12.0, cy + 7.0, inner_w - 12.0 - 12.0 - 58.0, 16.0),
+            shown,
+            10.5,
+            theme.fg,
+          )
+          let dh = pt_in(del_r, hp0)
+          e.quad(del_r, if dh { theme.danger } else { theme.border })
+          e.text(
+            desktop_rect(del_r.left() + 9.0, cy + 7.0, 36.0, 16.0),
+            "删除",
+            10.5,
+            if dh { desktop_c(255, 255, 255) } else { theme.danger },
+          )
+          rule_del_rects.push((ri, del_r))
+          cy += 34.0
+        }
+      }
+      if sd.permission_rules.length() == 0 {
+        cy += 34.0
+      }
+      let rule_input_rect = desktop_rect(inner_l, cy, inner_w - 84.0 - 8.0, 34.0)
+      field_rects.push((4, rule_input_rect))
+      e.input_field(
+        rule_input_rect,
+        sd.permission_rule_input,
+        sd.permission_rule_input,
+        sd.field_caret,
+        sd.field_anchor,
+        sd.field == 4,
+        "allow|ask|deny <tool> <pattern>",
+        SMALL_SIZE,
+      )
+      rule_add_rect = desktop_rect(inner_l + inner_w - 84.0, cy, 84.0, 34.0)
+      let rah = pt_in(rule_add_rect, hp0)
+      e.quad(rule_add_rect, if rah { theme.header } else { theme.accent })
+      e.text(
+        desktop_rect(rule_add_rect.left() + 12.0, cy + 8.0, 68.0, 18.0),
+        "添加规则",
+        11.0,
+        desktop_c(255, 255, 255),
+      )
+      cy += 44.0
+      e.text(
+        desktop_rect(inner_l, cy, inner_w, 16.0),
+        "保存后生效；组织 Policies（policies.json）只能追加 ask / deny，allow 会被忽略。",
+        10.0,
+        theme.dim,
+      )
+      cy += 18.0
+      ctx.layout.val = {
+        ..ctx.layout.val,
+        settings_rule_del_rects: rule_del_rects,
+        settings_rule_add_rect: rule_add_rect,
       }
     }
     // ---- 插件分区 ----
@@ -3149,7 +4050,7 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       let mut tool_minus_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
       let mut tool_plus_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
       let modes : Array[(String, String, Bool, String)] = [
-        ("multi_agent", "多 Agent 协同", sd.multi_agent, "输入框提交走完整流水线"),
+        ("multi_agent", "多 Agent 协同", sd.multi_agent, "由模型判断：简单问答直接回复，任务走协作流水线"),
         ("auto_verify", "自动测试验证", sd.auto_verify, "运行项目构建/测试，失败回灌修复"),
       ]
       for m in modes {
@@ -3762,7 +4663,15 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       settings_theme_rects: theme_rects,
       settings_model_rects: model_rects,
       settings_model_del_rects: model_del_rects,
+      settings_rule_del_rects: rule_del_rects,
+      settings_rule_add_rect: rule_add_rect,
       settings_add_rect: add_rect,
+      settings_fetch_rects: fetch_rects,
+      settings_form_fetch_rect: form_fetch_rect,
+      settings_provider_del_rects: provider_del_rects,
+      settings_fetch_item_rects: fetch_item_rects,
+      settings_fetch_all_rect: fetch_all_rect,
+      settings_fetch_close_rect: fetch_close_rect,
       settings_save_rect: save_rect,
       settings_cancel_rect: cancel_rect,
     }

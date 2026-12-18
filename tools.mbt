@@ -41,13 +41,48 @@ pub fn builtin_tools() -> Array[Tool] {
     ),
     Tool::make(
       "run_command",
-      "在工作目录执行 shell 命令并返回输出。参数: command (string)",
-      "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}",
+      "在工作目录通过 cmd.exe 执行 shell 命令，返回退出码、分离的 stdout/stderr 与耗时。参数: command (string), timeout_ms (integer, 可选，默认 120000，最大 1800000), background (boolean, 可选；true 时立即返回后台作业 id，用 job_output/job_wait/job_kill 管理)",
+      "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"超时毫秒数，默认 120000，最大 1800000\"},\"background\":{\"type\":\"boolean\",\"description\":\"true = 后台运行并返回作业 id\"}},\"required\":[\"command\"]}",
+    ),
+    Tool::make(
+      "run_script",
+      "运行脚本文件并按扩展名自动选择解释器（.cmd/.bat→cmd，.ps1→powershell，.py→python，.js/.mjs/.cjs→node，.sh→bash，.exe/.com→直接执行），参数通过数组传递、无需手写引号。参数: path (string), args (array of string, 可选), timeout_ms (integer, 可选，默认 120000，最大 1800000), background (boolean, 可选)",
+      "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"args\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"超时毫秒数，默认 120000，最大 1800000\"},\"background\":{\"type\":\"boolean\",\"description\":\"true = 后台运行并返回作业 id\"}},\"required\":[\"path\"]}",
+    ),
+    Tool::make(
+      "job_output",
+      "查看后台作业状态与输出（stdout/stderr 分离）。参数: id (string, 形如 job-1), max_chars (integer, 可选，默认 8000)",
+      "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\",\"description\":\"stdout/stderr 各自最多显示的尾部字符数\"}},\"required\":[\"id\"]}",
+    ),
+    Tool::make(
+      "job_wait",
+      "等待后台作业结束（或等待超时）后返回状态与输出。参数: id (string), timeout_ms (integer, 可选，默认 30000，最大 600000)",
+      "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}},\"required\":[\"id\"]}",
+    ),
+    Tool::make(
+      "job_kill",
+      "终止一个运行中的后台作业。参数: id (string)",
+      "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}",
+    ),
+    Tool::make(
+      "job_list",
+      "列出当前会话的后台作业及其状态。无参数。",
+      "{\"type\":\"object\",\"properties\":{}}",
+    ),
+    Tool::make(
+      "code_mode",
+      "受控编排：按 JSON 计划依次调用已注册工具（自身无文件系统/进程权限，所有步骤走原有沙箱与权限确认）。参数: steps (array of {id?, tool, arguments | arguments_json}), stop_on_error (boolean, 可选，默认 true), max_steps (integer, 可选，默认 50，范围 1..200)。后续步骤可用 {{id}} 引用前面步骤的输出。",
+      "{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"tool\":{\"type\":\"string\"},\"arguments\":{\"type\":\"object\"},\"arguments_json\":{\"type\":\"string\"}},\"required\":[\"tool\"]}},\"stop_on_error\":{\"type\":\"boolean\"},\"max_steps\":{\"type\":\"integer\",\"description\":\"允许的最大步数，默认 50，范围 1..200\"}},\"required\":[\"steps\"]}",
     ),
     Tool::make(
       "read_office_document",
       "读取 Office 文档（.docx/.xlsx/.pptx）的文本内容。参数: path (string, 文件完整路径)。只读工具。",
       "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}",
+    ),
+    Tool::make(
+      "system_environment",
+      "只读检测本机系统环境与可用软件：返回操作系统版本/架构、当前用户、开始菜单应用、注册表卸载项中的已安装软件、PATH 中的可执行命令，以及桌面/下载/AppData Programs 与额外目录中的便携/单机可执行程序和快捷方式。可选参数: query (string, 按名称子串过滤), search_paths (array of string, 额外搜索目录，最多 4 个，递归深度 3)。用于自行发现本机可用软件/命令并决定是否使用 computer_use。",
+      "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"按名称子串过滤检测结果（不区分大小写）\"},\"search_paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"额外递归搜索 .exe/.com/.cmd/.bat/.lnk 的目录，最多 4 个，深度最多 3 层\"}}}",
     ),
     Tool::make(
       "feishu_send_text",
@@ -75,6 +110,10 @@ pub fn builtin_tools() -> Array[Tool] {
       "{\"type\":\"object\",\"properties\":{\"platform\":{\"type\":\"string\"},\"conversation_id\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"platform\",\"conversation_id\",\"path\"]}",
     ),
   ]
+  // computer-use：截屏 / 鼠标 / 键盘 / 窗口（Windows）。
+  for t in computer_tools() {
+    tools.push(t)
+  }
   // 用户插件注入的额外工具（来自 plugin/ 子包发现后的 runtime 注册）
   for d in plugin_tool_defs() {
     tools.push(Tool::make(d.name, d.description, d.parameters_schema))
@@ -143,10 +182,30 @@ pub fn ToolCall::make(id : String, name : String, arguments : String) -> ToolCal
 /// Plugin tools are dispatched first; unknown names fall through to builtins.
 /// `workdir` 为空时退回进程级 tool_cwd（CLI 兜底）；桌面/并行执行者必须显式传入，
 /// 否则多个执行者会互相覆盖全局 cwd（见审计 P0-1）。
-pub fn execute_tool(call : ToolCall, workdir~ : String = "") -> String {
+pub fn execute_tool(
+  call : ToolCall,
+  workdir~ : String = "",
+  sandbox_paths~ : Bool = true,
+) -> String {
+  let cwd = pick_cwd(workdir)
+  let eval = evaluate_permission(
+    call.name,
+    call.arguments,
+    cwd,
+    current_user_rules(),
+    current_policy_rules(),
+  )
+  if eval.decision == "deny" {
+    log_append("tool \{call.name} 被权限规则拒绝: \{eval.reason}")
+    return permission_denied_message(call.name, eval)
+  }
+  if eval.decision == "ask" {
+    log_append("tool \{call.name} 需要确认（同步路径无法交互确认）: \{eval.reason}")
+    return "ERROR: 操作 \{call.name} 需要用户确认（\{eval.reason}）；当前非交互路径无法确认"
+  }
   match find_plugin_tool(call.name) {
     Some(def) => execute_plugin_tool(def, call.arguments)
-    None => execute_builtin_tool(call, pick_cwd(workdir))
+    None => execute_builtin_tool(call, cwd, sandbox_paths~)
   }
 }
 
@@ -265,7 +324,7 @@ fn resolve_tool_path_in(p : String, cwd : String) -> String {
 }
 
 ///|
-fn execute_builtin_tool(call : ToolCall, cwd : String) -> String {
+fn execute_builtin_tool(call : ToolCall, cwd : String, sandbox_paths~ : Bool = true) -> String {
   let args = parse_args(call.arguments)
   match call.name {
     "read_file" =>
@@ -277,9 +336,14 @@ fn execute_builtin_tool(call : ToolCall, cwd : String) -> String {
       match (string_arg(args, "path"), string_arg(args, "content")) {
         (Some(p), Some(c)) => {
           let rp = resolve_tool_path_in(p, cwd)
-          if !path_within_root(cwd, rp) {
+          if sandbox_paths && !path_within_root(cwd, rp) {
             "ERROR: 拒绝写入工作区之外的路径（工作区 " + cwd + "）: " + rp
           } else {
+            // 自动创建父目录：写入新子目录（如 netexplorer/__init__.py）时无需先手动 mkdir。
+            let parent = parent_dir(rp)
+            if parent != "" && !js_is_dir(parent) {
+              ensure_dir(parent)
+            }
             // 先判断是否存在再写入：写成功后文件必然存在，事后判断永远为“已写入”。
             let existed = js_path_exists(rp)
             js_write_file(rp, c)
@@ -313,10 +377,500 @@ fn execute_builtin_tool(call : ToolCall, cwd : String) -> String {
       }
     "run_command" =>
       match string_arg(args, "command") {
-        Some(c) => js_run_command_in(c, cwd)
+        Some(c) => {
+          let background = parse_bool_arg(args, "background", false)
+          match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
+            Ok(ms) =>
+              if background {
+                let jid = start_background_shell(c, cwd, ms)
+                job_started_message(jid, c)
+              } else {
+                log_append("tool run_command 开始: \{c} (timeout=\{ms}ms)")
+                let r = exec_shell_sync(c, cwd~, timeout_ms=ms)
+                log_append(
+                  "tool run_command 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
+                )
+                render_exec_result(r, cwd~)
+              }
+            Err(msg) => "ERROR: " + msg
+          }
+        }
         None => "ERROR: 缺少参数 command"
       }
-    other => "ERROR: 未知工具 " + other
+    "run_script" =>
+      match string_arg(args, "path") {
+        Some(p) => run_script_sync(p, args, cwd, sandbox_paths~)
+        None => "ERROR: 缺少参数 path"
+      }
+    "job_output" =>
+      match string_arg(args, "id") {
+        Some(id) => {
+          let max_chars = parse_int_arg(args, "max_chars", 8000).clamp(
+            min=200,
+            max=60000,
+          )
+          job_output_text(id, max_chars~)
+        }
+        None => "ERROR: 缺少参数 id"
+      }
+    "job_wait" =>
+      match string_arg(args, "id") {
+        Some(id) => {
+          let ms = parse_int_arg(args, "timeout_ms", 30000).clamp(
+            min=0,
+            max=600000,
+          )
+          job_wait_text_sync(id, timeout_ms=ms)
+        }
+        None => "ERROR: 缺少参数 id"
+      }
+    "job_kill" =>
+      match string_arg(args, "id") {
+        Some(id) => job_kill_text(id)
+        None => "ERROR: 缺少参数 id"
+      }
+    "job_list" => job_list_text()
+    "system_environment" =>
+      match parse_string_array_arg(args, "search_paths") {
+        Ok(paths) => {
+          let query = match string_arg(args, "query") {
+            Some(q) => q
+            None => ""
+          }
+          system_environment_sync(cwd, query, paths)
+        }
+        Err(msg) => "ERROR: " + msg
+      }
+    "code_mode" => execute_code_mode_sync(call.arguments, cwd, sandbox_paths~)
+    other =>
+      if is_computer_tool(other) {
+        computer_execute_sync(call, cwd)
+      } else {
+        "ERROR: 未知工具 " + other
+      }
+  }
+}
+
+///|
+/// 参数解析：timeout_ms（可选，毫秒，钳制到 1s..30min）。
+fn parse_timeout_arg(args : @json.Json, default_ms : Int) -> Result[Int, String] {
+  match args {
+    @json.Object(map) =>
+      match map.get("timeout_ms") {
+        None => Ok(default_ms)
+        Some(@json.Number(n, ..)) => {
+          let ms = n.to_int()
+          if ms < 1000 {
+            Ok(1000)
+          } else if ms > 1800000 {
+            Ok(1800000)
+          } else {
+            Ok(ms)
+          }
+        }
+        _ => Err("参数 timeout_ms 必须是数字（毫秒）")
+      }
+    _ => Ok(default_ms)
+  }
+}
+
+///|
+/// 参数解析：布尔值（缺省/类型不符返回默认值）。
+fn parse_bool_arg(args : @json.Json, key : String, fallback : Bool) -> Bool {
+  match args {
+    @json.Object(map) =>
+      match map.get(key) {
+        Some(@json.True) => true
+        Some(@json.False) => false
+        _ => fallback
+      }
+    _ => fallback
+  }
+}
+
+///|
+/// 参数解析：整数（缺省/类型不符返回默认值）。
+fn parse_int_arg(args : @json.Json, key : String, fallback : Int) -> Int {
+  match args {
+    @json.Object(map) =>
+      match map.get(key) {
+        Some(@json.Number(n, ..)) => n.to_int()
+        _ => fallback
+      }
+    _ => fallback
+  }
+}
+
+///|
+/// 参数解析：args（可选字符串数组）。
+fn parse_string_array_arg(
+  args : @json.Json,
+  key : String,
+) -> Result[Array[String], String] {
+  match args {
+    @json.Object(map) =>
+      match map.get(key) {
+        None => Ok([])
+        Some(@json.Array(items)) => {
+          let out : Array[String] = []
+          let mut ok = true
+          for item in items {
+            match item {
+              @json.String(s) => out.push(s)
+              _ => ok = false
+            }
+          }
+          if ok {
+            Ok(out)
+          } else {
+            Err("参数 \{key} 必须是字符串数组")
+          }
+        }
+        _ => Err("参数 \{key} 必须是字符串数组")
+      }
+    _ => Ok([])
+  }
+}
+
+///|
+fn lower_ascii_string(s : String) -> String {
+  let sb = StringBuilder()
+  for ch in s {
+    let c = ch.to_int()
+    if c >= 65 && c <= 90 {
+      sb.write_char((c + 32).unsafe_to_char())
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// 取脚本路径小写扩展名（含点，无扩展名返回 ""）。
+fn script_ext(path : String) -> String {
+  let n = path.length()
+  let mut base = 0
+  let mut dot = -1
+  let mut i = 0
+  while i < n {
+    let c = path.code_unit_at(i).to_int()
+    if c == 0x5C || c == 0x2F {
+      base = i + 1
+      dot = -1
+    } else if c == 0x2E {
+      dot = i
+    }
+    i += 1
+  }
+  if dot <= base {
+    ""
+  } else {
+    lower_ascii_string(substr_by_code(path, dot, n - dot))
+  }
+}
+
+///|
+/// 脚本解释器的人类可读名称（用于确认弹窗预览）。
+pub fn script_interpreter_label(path : String) -> String {
+  match script_ext(path) {
+    ".cmd" | ".bat" => "cmd.exe"
+    ".ps1" => "powershell"
+    ".py" => "python"
+    ".js" | ".mjs" | ".cjs" => "node"
+    ".sh" => "bash"
+    ".exe" | ".com" => "直接执行"
+    _ => "（不支持的扩展名）"
+  }
+}
+
+///|
+fn script_ext_supported(ext : String) -> Bool {
+  match ext {
+    ".cmd"
+    | ".bat"
+    | ".ps1"
+    | ".py"
+    | ".js"
+    | ".mjs"
+    | ".cjs"
+    | ".sh"
+    | ".exe"
+    | ".com" => true
+    _ => false
+  }
+}
+
+///|
+/// 字符串是否包含 cmd.exe 元字符（" & | < > ^ % 或换行）。
+/// 经 cmd /c 调用 .cmd/.bat 时，路径或参数里的这些字符会被 shell 二次解释。
+fn cmd_unsafe_char_in(s : String) -> Bool {
+  let unsafe_chars : Array[String] = ["\"", "&", "|", "<", ">", "^", "%", "\n", "\r"]
+  for bad in unsafe_chars {
+    if s.contains(bad) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// 校验脚本路径与参数，返回错误文本；无问题返回 None。
+fn script_validation_error(
+  rp : String,
+  script_args : Array[String],
+  ext : String,
+) -> String? {
+  if !script_ext_supported(ext) {
+    return Some(
+      "不支持的脚本扩展名（支持 .cmd/.bat/.ps1/.py/.js/.mjs/.cjs/.sh/.exe/.com）: " +
+      rp,
+    )
+  }
+  if !js_path_exists(rp) {
+    return Some("脚本不存在: " + rp)
+  }
+  if js_is_dir(rp) {
+    return Some("路径是目录而不是脚本: " + rp)
+  }
+  if ext == ".cmd" || ext == ".bat" {
+    if cmd_unsafe_char_in(rp) {
+      return Some(
+        "运行 .cmd/.bat 时脚本路径不能包含 \" & | < > ^ % 或换行（复杂命令请用 run_command）",
+      )
+    }
+    for a in script_args {
+      if cmd_unsafe_char_in(a) {
+        return Some(
+          "运行 .cmd/.bat 时参数不能包含 \" & | < > ^ % 或换行（复杂命令请用 run_command）",
+        )
+      }
+    }
+  }
+  None
+}
+
+///|
+/// 按扩展名构造 (program, argv)。
+fn script_command(
+  rp : String,
+  script_args : Array[String],
+  ext : String,
+) -> (String, Array[String]) {
+  let argv : Array[String] = []
+  match ext {
+    ".cmd" | ".bat" => {
+      argv.push("/d")
+      argv.push("/c")
+      // `call` 放在 /c 后的第一个 token：避免 cmd /c 在首 token 带引号时
+      // 剥掉引号导致带空格的脚本路径被拆分；同时保留脚本退出码。
+      argv.push("call")
+      argv.push(rp)
+      for a in script_args {
+        argv.push(a)
+      }
+      ("cmd", argv)
+    }
+    ".ps1" => {
+      argv.push("-NoProfile")
+      argv.push("-ExecutionPolicy")
+      argv.push("Bypass")
+      argv.push("-File")
+      argv.push(rp)
+      for a in script_args {
+        argv.push(a)
+      }
+      ("powershell", argv)
+    }
+    ".py" => {
+      argv.push(rp)
+      for a in script_args {
+        argv.push(a)
+      }
+      ("python", argv)
+    }
+    ".js" | ".mjs" | ".cjs" => {
+      argv.push(rp)
+      for a in script_args {
+        argv.push(a)
+      }
+      ("node", argv)
+    }
+    ".sh" => {
+      argv.push(rp)
+      for a in script_args {
+        argv.push(a)
+      }
+      ("bash", argv)
+    }
+    _ => {
+      for a in script_args {
+        argv.push(a)
+      }
+      (rp, argv)
+    }
+  }
+}
+
+///|
+fn run_script_sync(
+  path : String,
+  args : @json.Json,
+  cwd : String,
+  sandbox_paths~ : Bool,
+) -> String {
+  let rp = resolve_tool_path_in(path, cwd)
+  if sandbox_paths && !path_within_root(cwd, rp) {
+    return "ERROR: 拒绝运行工作区之外的脚本（工作区 " + cwd + "）: " + rp
+  }
+  let background = parse_bool_arg(args, "background", false)
+  match parse_string_array_arg(args, "args") {
+    Err(msg) => return "ERROR: " + msg
+    Ok(script_args) =>
+      match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
+        Err(msg) => return "ERROR: " + msg
+        Ok(ms) => {
+          let ext = script_ext(rp)
+          match script_validation_error(rp, script_args, ext) {
+            Some(msg) => return "ERROR: " + msg
+            None => ()
+          }
+          let (program, argv) = script_command(rp, script_args, ext)
+          if background {
+            let jid = start_background_program(rp, program, argv, cwd, ms)
+            return job_started_message(jid, rp)
+          }
+          log_append(
+            "tool run_script 开始: \{rp} (interp=\{program}, timeout=\{ms}ms)",
+          )
+          let r = exec_program_sync(program, argv, cwd~, timeout_ms=ms)
+          log_append(
+            "tool run_script 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
+          )
+          render_exec_result(r, cwd~)
+        }
+      }
+  }
+}
+
+///|
+async fn run_script_async(
+  path : String,
+  args : @json.Json,
+  cwd : String,
+  sandbox_paths~ : Bool,
+) -> String raise {
+  let rp = resolve_tool_path_in(path, cwd)
+  if sandbox_paths && !path_within_root(cwd, rp) {
+    return "ERROR: 拒绝运行工作区之外的脚本（工作区 " + cwd + "）: " + rp
+  }
+  let background = parse_bool_arg(args, "background", false)
+  match parse_string_array_arg(args, "args") {
+    Err(msg) => return "ERROR: " + msg
+    Ok(script_args) =>
+      match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
+        Err(msg) => return "ERROR: " + msg
+        Ok(ms) => {
+          let ext = script_ext(rp)
+          match script_validation_error(rp, script_args, ext) {
+            Some(msg) => return "ERROR: " + msg
+            None => ()
+          }
+          let (program, argv) = script_command(rp, script_args, ext)
+          if background {
+            let jid = start_background_program(rp, program, argv, cwd, ms)
+            return job_started_message(jid, rp)
+          }
+          log_append(
+            "tool run_script 开始: \{rp} (interp=\{program}, timeout=\{ms}ms)",
+          )
+          let r = exec_program_async(program, argv, cwd~, timeout_ms=ms)
+          log_append(
+            "tool run_script 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
+          )
+          render_exec_result(r, cwd~)
+        }
+      }
+  }
+}
+
+///|
+/// 给危险操作确认弹窗用的人类可读摘要（命令 / 脚本 / 参数 / 超时 / 写入预览）。
+pub fn describe_tool_call(name : String, args_json : String) -> String {
+  let args = parse_args(args_json)
+  let timeout_desc = fn(default_ms : Int) -> String {
+    let ms = match parse_timeout_arg(args, default_ms) {
+      Ok(v) => v
+      Err(_) => default_ms
+    }
+    if ms % 1000 == 0 {
+      "\{ms / 1000} 秒（\{ms} ms）"
+    } else {
+      "\{ms} ms"
+    }
+  }
+  match name {
+    "run_command" =>
+      match string_arg(args, "command") {
+        Some(c) => "命令: \{c}\n超时: \{timeout_desc(120000)}"
+        None => "参数: \{args_json}"
+      }
+    "run_script" =>
+      match string_arg(args, "path") {
+        Some(p) => {
+          let script_args = match parse_string_array_arg(args, "args") {
+            Ok(a) => a
+            Err(_) => []
+          }
+          let arg_text = if script_args.length() == 0 {
+            "（无）"
+          } else {
+            let sb = StringBuilder()
+            let limit = if script_args.length() > 5 { 5 } else { script_args.length() }
+            let mut idx = 0
+            while idx < limit {
+              if idx > 0 {
+                sb.write_char(' ')
+              }
+              sb.write_string(win_quote_arg(script_args[idx]))
+              idx += 1
+            }
+            if script_args.length() > limit {
+              sb.write_string(" …（共 \{script_args.length()} 个）")
+            }
+            sb.to_string()
+          }
+          "脚本: \{p}\n解释器: \{script_interpreter_label(p)}\n参数: \{arg_text}\n超时: \{timeout_desc(120000)}"
+        }
+        None => "参数: \{args_json}"
+      }
+    "write_file" =>
+      match string_arg(args, "path") {
+        Some(p) => {
+          let content = match string_arg(args, "content") {
+            Some(c) => c
+            None => ""
+          }
+          let preview = if content == "" {
+            ""
+          } else {
+            let clipped = if content.length() > 160 {
+              substr_by_code(content, 0, 160) + "…"
+            } else {
+              content
+            }
+            "\n预览: " + clipped.replace(old="\r\n", new=" ⏎ ").replace(old="\n", new=" ⏎ ")
+          }
+          "路径: \{p}\n内容: \{content.length()} 字符\{preview}"
+        }
+        None => "参数: \{args_json}"
+      }
+    _ =>
+      if args_json.trim() == "" {
+        "（无参数）"
+      } else {
+        args_json
+      }
   }
 }
 
@@ -344,6 +898,8 @@ pub async fn execute_tool_async(
   workdir~ : String = "",
   allowed_tools~ : Array[String] = [],
   sandbox_paths~ : Bool = false,
+  rules~ : Array[PermissionRule] = [],
+  policy_rules~ : Array[PermissionRule] = [],
 ) -> String raise {
   let cwd = pick_cwd(workdir)
   // 集成/无人值守入口：先做工具白名单，再做路径边界（审计 P0-1）。
@@ -355,13 +911,11 @@ pub async fn execute_tool_async(
     if cwd == "" {
       return "ERROR: 受限模式未配置工作区，拒绝文件访问"
     }
-    if call.name == "run_command" {
-      return "ERROR: 受限模式禁止执行命令"
-    }
     let pre_args = parse_args(call.arguments)
     let maybe_path = match call.name {
       "read_file"
       | "write_file"
+      | "run_script"
       | "list_dir"
       | "path_exists"
       | "read_office_document"
@@ -380,16 +934,39 @@ pub async fn execute_tool_async(
       None => ()
     }
   }
+  // 权限规则：用户规则 + 组织 Policies（Policies 只收紧）。
+  let use_global = rules.length() == 0 && policy_rules.length() == 0
+  let eff_rules = if use_global { current_user_rules() } else { rules }
+  let eff_policy = if use_global { current_policy_rules() } else { policy_rules }
+  let perm_eval = evaluate_permission(
+    call.name,
+    call.arguments,
+    cwd,
+    eff_rules,
+    eff_policy,
+  )
+  if perm_eval.decision == "deny" {
+    log_append("tool \{call.name} 被权限规则拒绝: \{perm_eval.reason}")
+    return permission_denied_message(call.name, perm_eval)
+  }
   let plugin_tool = find_plugin_tool(call.name)
   // 插件工具都是外部命令：默认按危险工具处理，必须走确认（审计 P1-7）。
+  // computer-use 会操作真实桌面（点击/输入），run_script 会执行脚本，
+  // 二者同样始终按危险工具处理（完全权限模式下由确认回调直接放行）。
   let mut is_dangerous = match plugin_tool {
     Some(_) => true
-    None => false
+    None => is_computer_tool(call.name) || call.name == "run_script"
   }
   for d in dangerous {
     if call.name == d {
       is_dangerous = true
     }
+  }
+  // 规则覆盖默认危险判定：allow 跳过确认；ask 强制确认；deny 已在上方拒绝。
+  if perm_eval.decision == "allow" {
+    is_dangerous = false
+  } else if perm_eval.decision == "ask" {
+    is_dangerous = true
   }
   if is_dangerous {
     let allowed = confirm(call.name, call.arguments)
@@ -406,9 +983,70 @@ pub async fn execute_tool_async(
   match call.name {
     "run_command" =>
       match string_arg(args, "command") {
-        Some(c) => async_run_command(c, cwd)
+        Some(c) => {
+          let background = parse_bool_arg(args, "background", false)
+          match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
+            Ok(ms) =>
+              if background {
+                let jid = start_background_shell(c, cwd, ms)
+                job_started_message(jid, c)
+              } else {
+                log_append("tool run_command 开始: \{c} (timeout=\{ms}ms)")
+                let r = exec_shell_async(c, cwd~, timeout_ms=ms)
+                log_append(
+                  "tool run_command 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
+                )
+                render_exec_result(r, cwd~)
+              }
+            Err(msg) => "ERROR: " + msg
+          }
+        }
         None => "ERROR: 缺少参数 command"
       }
+    "run_script" =>
+      match string_arg(args, "path") {
+        Some(p) => run_script_async(p, args, cwd, sandbox_paths~)
+        None => "ERROR: 缺少参数 path"
+      }
+    "job_output" =>
+      match string_arg(args, "id") {
+        Some(id) => {
+          let max_chars = parse_int_arg(args, "max_chars", 8000).clamp(
+            min=200,
+            max=60000,
+          )
+          job_output_text(id, max_chars~)
+        }
+        None => "ERROR: 缺少参数 id"
+      }
+    "job_wait" =>
+      match string_arg(args, "id") {
+        Some(id) => {
+          let ms = parse_int_arg(args, "timeout_ms", 30000).clamp(
+            min=0,
+            max=600000,
+          )
+          job_wait_text_async(id, timeout_ms=ms)
+        }
+        None => "ERROR: 缺少参数 id"
+      }
+    "job_kill" =>
+      match string_arg(args, "id") {
+        Some(id) => job_kill_text(id)
+        None => "ERROR: 缺少参数 id"
+      }
+    "job_list" => job_list_text()
+    "code_mode" =>
+      execute_code_mode_async(
+        call.arguments,
+        confirm~,
+        dangerous~,
+        workdir~,
+        allowed_tools~,
+        sandbox_paths~,
+        rules=eff_rules,
+        policy_rules=eff_policy,
+      )
     "list_dir" =>
       match string_arg(args, "path") {
         Some(p) => {
@@ -425,6 +1063,17 @@ pub async fn execute_tool_async(
       match string_arg(args, "path") {
         Some(p) => read_office_document_impl(resolve_tool_path_in(p, cwd), cwd)
         None => "ERROR: 缺少参数 path"
+      }
+    "system_environment" =>
+      match parse_string_array_arg(args, "search_paths") {
+        Ok(paths) => {
+          let query = match string_arg(args, "query") {
+            Some(q) => q
+            None => ""
+          }
+          system_environment_async(cwd, query, paths)
+        }
+        Err(msg) => "ERROR: " + msg
       }
     "feishu_send_text" =>
       match string_arg(args, "chat_id") {
@@ -498,7 +1147,13 @@ pub async fn execute_tool_async(
         None => "ERROR: 缺少参数 platform"
       }
     // fast local FFI: no blocking syscall of consequence
-    _ => execute_tool(call, workdir~)
+    _ =>
+      if is_computer_tool(call.name) {
+        computer_execute_async(call, cwd)
+      } else {
+        // 直接走 builtin，避免再次做规则判定（规则允许不应被同步路径的 ask 拦下）。
+        execute_builtin_tool(call, cwd, sandbox_paths~)
+      }
   }
 }
 
@@ -585,41 +1240,21 @@ async fn read_office_document_impl(path : String, cwd : String) -> String {
 }
 
 ///|
-/// Spawn `cmd /c ...` capturing combined output, honoring tool_cwd, 120s cap.
+/// 旧接口：返回合并后的纯文本输出（供 Office 读取 / computer-use / 插件复用），
+/// 超时与失败文案保持原样；新工具路径直接用 `exec_shell_async` + `render_exec_result`。
 async fn async_run_command(cmd : String, cwd : String) -> String raise {
-  let cwdv = if cwd == "" { "." } else { cwd }
-  log_append("tool run_command 开始: \{cmd}")
-  let outcome = @async.with_timeout_opt(
-    120000,
-    async fn() {
-      try {
-    let res = @process.run(
-          "cmd",
-          ["/c", "chcp 65001 >nul & " + cmd],
-          cwd=cwdv[:],
-          stdout=@process.ProcessOutput::Collect,
-          stderr=@process.ProcessOutput::Collect,
-          no_console_window=true,
-        )
-        let out = decode_console(res.stdout_binary())
-        let errb = decode_console(res.stderr_binary())
-        let combined = if errb == "" { out } else { out + "\n" + errb }
-        combined.trim().to_owned()
-      } catch {
-        e => "ERROR: 进程执行失败: \{e}"
-      }
-    },
-  )
-  match outcome {
-    Some(res) => {
-      log_append("tool run_command 结束 (\{res.length()} 字符)")
-      res
-    }
-    None => {
-      log_append("tool run_command 超时(120s): \{cmd}")
-      "ERROR: 命令执行超时（120 秒）"
-    }
+  log_append("tool 命令开始: \{cmd}")
+  let r = exec_shell_async(cmd, cwd~, timeout_ms=120000)
+  if r.timed_out {
+    log_append("tool 命令超时(120s): \{cmd}")
+    return "ERROR: 命令执行超时（120 秒）"
   }
+  if r.spawn_error != "" {
+    return "ERROR: " + r.spawn_error
+  }
+  let combined = r.combined().trim().to_owned()
+  log_append("tool 命令结束 (exit=\{r.exit_code}, \{combined.length()} 字符)")
+  combined
 }
 
 ///|

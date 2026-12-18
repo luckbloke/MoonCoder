@@ -1215,7 +1215,7 @@ struct ChatMsg {
   mut show_reasoning : Bool
   tool_log : Array[String] // 工具调用折叠区条目
   mut show_tools : Bool
-  agent : String // 多 Agent 协同时的子 Agent 名称（空 = 普通消息）
+  mut agent : String // 多 Agent 协同时的子 Agent 名称（空 = 普通消息）
 }
 
 ///|

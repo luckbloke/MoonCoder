@@ -26,139 +26,38 @@ fn final_content_of(resp_text : String) -> String {
 let system_prompt : String =
   #|你是 mooncoder，一个运行在用户 Windows 机器上的编码 agent。
   #|环境事实：操作系统是 Windows，shell 是 cmd.exe（用 dir 而非 ls/pwd，路径用反斜杠）；输出编码已自动处理。
-  #|你可以调用工具读取、写入文件，列目录，检查路径和执行命令。谨慎执行破坏性命令；回答使用用户的语言。
-  #|先判断任务复杂度：简单问题直接用常识简洁回答，不要为了“获取上下文”而调用工具；
-  #|只有复杂任务，或确实需要本机文件事实时，才使用工具并分步执行。
-  #|优先用工具获取事实而不是猜测；如果某个命令失败，换用 Windows 语法重试，不要反复尝试 Unix 命令。
-  #|你可以直接查看用户随消息发送的图片附件（多模态）；不要用工具读取图片文件。
-  #|用户可能附加 Office 文档（.docx/.xlsx/.pptx）：用 read_office_document 工具（参数 path=完整路径）提取其文本内容，只读、无需确认。
-
-/// 轻量对话系统提示：用于问候 / 致谢 / 闲聊等无需工具或规划的场景。
-/// 关键约束是「不要调用任何工具」——避免模型对一句「你好」也去遍历代码库。
-pub let chat_system_prompt : String =
-  #|你是 mooncoder，一个运行在用户 Windows 机器上的编码助手。
-  #|当前用户只是在问候、致谢或闲聊，不需要查看文件、运行命令或修改任何代码。
-  #|请直接用用户的语言友好、简短地回应（一两句话即可）。
-  #|绝对不要调用任何工具，也不要输出执行计划、步骤分析或代码改动建议。
-
-/// 判断输入是否只是问候 / 致谢 / 闲聊：去掉标点与空白、转小写后，
-/// 与固定词表精确匹配。真实请求（哪怕以「你好」开头）不会命中。
-pub fn looks_like_small_talk(prompt : String) -> Bool {
-  let norm = normalize_small_talk(prompt)
-  // 过长的输入不可能是单纯问候；上限防止偶然拼成词表项。
-  if norm == "" || norm.length() > 16 {
-    return false
-  }
-  for t in small_talk_tokens() {
-    if norm == t {
-      return true
-    }
-  }
-  false
-}
-
-/// 仅保留 ASCII 字母/数字与 CJK 汉字，并把 ASCII 大写转小写。
-fn normalize_small_talk(s : String) -> String {
-  let sb = StringBuilder()
-  for ch in s {
-    let code = ch.to_int()
-    if code >= 0x30 && code <= 0x39 {
-      sb.write_char(ch)
-    } else if code >= 0x41 && code <= 0x5A {
-      sb.write_char((code + 32).unsafe_to_char())
-    } else if code >= 0x61 && code <= 0x7A {
-      sb.write_char(ch)
-    } else if code >= 0x4E00 && code <= 0x9FFF {
-      sb.write_char(ch)
-    }
-  }
-  sb.to_string()
-}
-
-fn small_talk_tokens() -> Array[String] {
-  [
-    // 问候
-    "你好", "您好", "你们好", "嗨", "哈喽", "哈啰", "你们在吗", "在吗", "在么",
-    "早", "早安", "早上好", "上午好", "中午好", "下午好", "晚上好", "晚安",
-    // 英文问候
-    "hi", "hello", "hey", "yo", "hiya",
-    // 致谢
-    "谢谢", "谢谢你", "谢谢您", "多谢", "感谢", "谢了", "辛苦了", "辛苦",
-    "thanks", "thankyou", "thx", "ty",
-    // 应答
-    "ok", "okay", "好的", "好吧", "好", "行", "嗯", "嗯嗯", "哦", "收到",
-    "明白", "了解", "知道了",
-    // 告别
-    "再见", "拜拜", "回见", "bye", "byebye", "goodbye", "seeyou", "cya",
-    // 自我介绍类
-    "你是谁", "你叫什么", "你叫什么名字", "介绍一下你自己", "自我介绍",
-  ]
-}
-
-/// 简单问答系统提示：用于「简单问题 / 闲聊」，不涉及仓库操作。
-/// 要求模型先理解意图、直接简洁回答，绝不为了凑上下文去探索代码库。
-pub let simple_system_prompt : String =
-  #|你是 mooncoder，一个运行在用户 Windows 机器上的编码助手。
-  #|先理解用户到底在问什么：如果这是一个简单问题或闲聊，请直接、简洁地回答，
-  #|不要调用任何工具，不要输出执行计划，也不要进行冗长的推理或步骤分析。
-  #|只有在问题确实必须查看本机具体文件才能回答时，才说明需要哪个文件或路径。
-
-/// 判断输入是否包含「需要对仓库/本机执行操作」的信号。
-/// 用于区分：简单问题（直接回答）vs 复杂任务（才走工具与多 Agent 拆解规划）。
-pub fn needs_tool_work(prompt : String) -> Bool {
-  let p = prompt.trim().to_owned()
-  if p == "" {
-    return false
-  }
-  // 很长的描述更可能是复杂任务。
-  if p.length() > 160 {
-    return true
-  }
-  let lower = ascii_lower(p)
-  // 路径 / 文件名 / 扩展名线索。
-  for marker in [
-    "\\", ".mbt", ".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java", ".c",
-    ".cpp", ".h", ".json", ".md", ".txt", ".exe", ".ps1", ".sh", ".cmd", ".html",
-    ".css", ".yaml", ".yml", ".toml",
-  ] {
-    if lower.contains(marker) {
-      return true
-    }
-  }
-  // 明确的仓库上下文名词：意味着要看或改本地内容。
-  for kw in [
-    "文件", "目录", "文件夹", "代码库", "源码", "项目", "工程", "仓库", "依赖",
-  ] {
-    if p.contains(kw) {
-      return true
-    }
-  }
-  // 明显的操作 / 排障动词。
-  for kw in [
-    "修改", "改成", "改一下", "改下", "帮我改", "修复", "修好", "重写", "实现",
-    "添加", "新增", "增加", "删除", "移除", "重构", "优化", "创建", "新建",
-    "编写", "写一个", "写个", "帮我写", "生成", "运行", "执行", "测试", "部署",
-    "安装", "配置", "设置", "调试", "排查", "定位", "搜索", "查找", "检查",
-    "审查", "分析", "对比", "迁移", "升级", "替换", "移植", "注释", "文档",
-    "报错", "错误", "异常", "失败", "崩溃", "卡住", "不工作", "不能用",
-    "打不开", "没反应", "编译", "构建",
-  ] {
-    if p.contains(kw) {
-      return true
-    }
-  }
-  for kw in [
-    "fix", "implement", "add ", "remove", "delete", "refactor", "create",
-    "write", "run ", "execute", "test", "build", "compile", "deploy", "install",
-    "configur", "debug", "investigate", "review", "check", "analy", "migrat",
-    "upgrad", "replac", "error", "crash", "bug", "repo", "codebase",
-  ] {
-    if lower.contains(kw) {
-      return true
-    }
-  }
-  false
-}
+  #|你可以调用工具读取、写入文件，列目录，检查路径、执行命令、查询后台作业、编排小流程以及操作真实桌面 GUI。
+  #|回答使用用户的语言。
+  #|
+  #|先自行判断用户意图，不要依赖固定关键词：
+  #|- 如果这是问候、致谢、闲聊、概念解释、简单计算或其他可直接用已有知识/上下文回答的问题，
+  #|  直接用简洁清晰的语言回答，不要调用工具，不要为了“获取上下文”而遍历代码库，也不要输出执行计划。
+  #|- 如果用户需要读取/修改本机文件、运行命令、排查问题、构建测试、查询本机实时状态，或操作本机软件/GUI，
+  #|  则按 Agent 方式使用工具执行并验证，直到完成；优先获取事实而不是猜测。
+  #|
+  #|是否使用 computer_use 由你根据任务与检测结果自行决定，不要假设用户已经安装了某个软件或使用某个固定程序：
+  #|- 涉及本机环境、已安装软件或 GUI 操作时，先用只读方式检测环境：可用 system_environment 获取系统版本、
+  #|  开始菜单应用、注册表卸载项中的已安装软件、PATH 中的可执行命令，以及桌面/下载/AppData Programs 中检测到的便携/单机可执行程序与快捷方式；
+  #|  system_environment 支持可选 query（按名称子串过滤）与 search_paths（额外搜索目录数组，最多 4 个，递归深度 3），
+  #|  用户提到自定义目录或未在默认结果中找到时，用 search_paths 搜索更多位置。也可用 run_command 执行只读查询
+  #|  （如 PowerShell 的 Get-CimInstance Win32_OperatingSystem、Get-StartApps、where.exe、Get-ChildItem 搜索 .exe），
+  #|  必要时用 computer_windows 查看可见窗口、computer_screenshot 查看当前屏幕。
+  #|- 根据检测结果选择最短可靠路径：有 CLI、脚本或 API 能完成时优先用 run_command / run_script；
+  #|  只有确实需要图形界面交互时才使用 computer_use（computer_windows / computer_focus / computer_screenshot /
+  #|  computer_click / computer_move / computer_scroll / computer_type / computer_key）。
+  #|- 使用 computer_use 时先看清界面，再小步操作；每次点击或输入后重新截图确认，不要盲点。
+  #|
+  #|工具使用要点：
+  #|- 优先用工具获取事实；如果某个命令失败，换用 Windows 语法重试，不要反复尝试 Unix 命令。
+  #|- 执行脚本文件优先用 run_script（path、args 字符串数组、可选 timeout_ms）：按扩展名自动选择解释器，不要把解释器命令和引号手写进 shell。
+  #|- 临时管道/重定向/cmd 内建命令用 run_command（可选 timeout_ms，默认 120 秒，最大 1800000 毫秒）。
+  #|- run_command / run_script 的结果包含 exit_code、timed_out、duration_ms 以及分开的 stdout / stderr；输出过长时会截断显示并在末尾给出完整日志文件路径，可用 read_file 查看。
+  #|- 耗时或并行任务可给 run_command / run_script 传 background:true 转入后台，立即得到 job_id；用 job_output 轮询输出、job_wait 等待结束、job_kill 终止、job_list 查看全部。后台作业结束时会收到完成通知。
+  #|- 需要把多个工具调用串成一个小流程时可用 code_mode（steps 数组，后续步骤用 {{id}} 引用前面输出；默认最多 50 步，可用 max_steps 调到 1..200）；它没有直接文件系统/进程权限，每一步仍受当前沙箱、白名单与确认规则约束。
+  #|- 若配置了权限规则（permissions.rules / .mooncoder/permissions.json / 组织 Policies），规则按子命令与外部目录匹配 allow / ask / deny，最后命中生效；Policies 只会收紧。
+  #|- 你可以直接查看用户随消息发送的图片附件（多模态）；不要用工具读取图片文件。
+  #|- 用户可能附加 Office 文档（.docx/.xlsx/.pptx）：用 read_office_document 工具（参数 path=完整路径）提取其文本内容，只读、无需确认。
+  #|- 谨慎执行破坏性命令；操作真实桌面时遵守用户授权与确认提示。
 
 /// ASCII 小写化（保留其余字符原样）。
 fn ascii_lower(s : String) -> String {
@@ -246,6 +145,8 @@ pub async fn run_once_stream_with_callback(
   max_rounds~ : Int = DEFAULT_MAX_TOOL_ROUNDS,
   allowed_tools~ : Array[String] = [],
   sandbox_paths~ : Bool = false,
+  rules~ : Array[PermissionRule] = [],
+  policy_rules~ : Array[PermissionRule] = [],
 ) -> Unit {
   // 工作区跟随会话：workdir 逐级显式传给工具（execute_tool_async / run_command），
   // 不再改写进程级 tool_cwd —— 并行执行者会互相覆盖全局状态。
@@ -356,6 +257,8 @@ pub async fn run_once_stream_with_callback(
         workdir~,
         allowed_tools~,
         sandbox_paths~,
+        rules~,
+        policy_rules~,
       ) catch {
         e => {
           log_append("round \{round} 工具执行异常: \{e}")
@@ -398,11 +301,21 @@ pub async fn run_once_stream_with_callback(
         log_append("stop 检查点(错误路径)：保留 \{partial.length()} 字符已收内容")
         result = Ok(partial)
         finished = true
-      } else if is_transient_error(step_error) && transient_retries < 3 {
+      } else if is_transient_error(step_error) &&
+        transient_retries < (if is_upstream_pool_error(step_error) { 4 } else { 3 }) {
         transient_retries += 1
-        log_append("round \{round} 瞬时错误，第 \{transient_retries}/3 次重试 (退避 \{backoff_ms(transient_retries)}ms): \{step_error}")
-        on_retry(transient_retries, 3)
-        @async.sleep(backoff_ms(transient_retries).to_int())
+        let pool = is_upstream_pool_error(step_error)
+        let wait = if pool {
+          // 上游账号池整体故障恢复通常比网络抖动慢，退避更长：3s / 6s / 12s / 24s
+          3000 * (1 << (transient_retries - 1))
+        } else {
+          backoff_ms(transient_retries)
+        }
+        log_append(
+          "round \{round} 瞬时错误，第 \{transient_retries}/\{if pool { 4 } else { 3 }} 次重试 (退避 \{wait}ms): \{step_error}",
+        )
+        on_retry(transient_retries, if pool { 4 } else { 3 })
+        @async.sleep(wait.to_int())
         round -= 1 // 同一轮次重试
         continue
       }
@@ -458,109 +371,6 @@ pub async fn run_once_stream_with_callback(
   on_done(result)
 }
 
-/// 轻量单轮对话（不带工具）：用于问候 / 致谢等无需探索代码库的输入。
-/// 只发一次请求，解析 content 后通过 `on_done` 返回，不走工具循环。
-pub async fn run_chat_stream_with_callback(
-  cfg : Config,
-  prompt : String,
-  history~ : Array[Msg] = [],
-  on_delta~ : (String) -> Unit,
-  on_reasoning~ : (String) -> Unit = _ => (),
-  on_done~ : (Result[String, String]) -> Unit,
-  system~ : String = chat_system_prompt,
-  should_stop~ : () -> Bool = fn() { false },
-  image_paths~ : Array[String] = [],
-  workdir~ : String = "",
-  on_retry~ : (Int, Int) -> Unit = fn(_, _) {},
-) -> Unit {
-  log_append("=== 轻量对话: model=\{cfg.model} prompt \{prompt.length()} 字符 cwd=\{workdir} ===")
-  // 停止优先：用户已点「停止」时不再发起请求。
-  if should_stop() {
-    log_append("轻量对话提交前已请求停止，跳过请求")
-    on_done(Ok(""))
-    return
-  }
-  // 多模态：图片附件读字节 → base64 → data URL（与工具路径同机制）
-  let images : Array[(String, String)] = []
-  for p in image_paths {
-    let size = js_path_size(p)
-    if size > 10_000_000 {
-      log_append("图片附件超限(\{size} 字节 >10MB)，跳过: \{p}")
-      continue
-    }
-    match js_read_file_bytes(p) {
-      Some(bytes) => {
-        let b64 = @base64.encode(bytes.exact_view())
-        let mime = if p.has_suffix(".jpg") || p.has_suffix(".jpeg") {
-          "image/jpeg"
-        } else if p.has_suffix(".gif") {
-          "image/gif"
-        } else if p.has_suffix(".webp") {
-          "image/webp"
-        } else if p.has_suffix(".bmp") {
-          "image/bmp"
-        } else {
-          "image/png"
-        }
-        images.push((mime, b64))
-        log_append("图片附件已编码 \{mime} \{b64.length()} base64 字符")
-      }
-      None => log_append("图片附件读取失败: \{p}")
-    }
-  }
-  let body = if images.length() > 0 {
-    encode_chat_request_multimodal(cfg, prompt, images, history~, system~)
-  } else {
-    encode_chat_request(cfg, prompt, history~, system~)
-  }
-  let mut result : Result[String, String] = Err("网络错误")
-  let mut failed = false
-  let resp_text = try native_http_post_stream(cfg, body, on_delta~, on_reasoning~, should_stop~) catch {
-    e => {
-      // 与工具路径一致：瞬时网络故障自动重试一次；先通知 UI 清空已收内容，
-      // 避免重放后出现重复段落（审计 P1-6）。
-      log_append("轻量对话网络错误(首次): \{e}")
-      on_retry(1, 1)
-      @async.sleep(1000)
-      try native_http_post_stream(cfg, body, on_delta~, on_reasoning~, should_stop~) catch {
-        e2 => {
-          log_append("轻量对话网络错误(重试仍失败): \{e2}")
-          result = Err("网络错误: \{e2}")
-          failed = true
-          ""
-        }
-      }
-    }
-  }
-  if !failed {
-    let parsed = parse_json_or(resp_text)
-    result = match err_message(parsed) {
-      Some(msg) => Err("API 错误: " + msg)
-      None =>
-        match response_problem(parsed, resp_text) {
-          Some(reason) => Err("模型响应异常: " + reason)
-          None => {
-            let content = choice_string(first_choice_message(parsed), "content")
-            // ⏹ 停止请求：保留已收内容（可能为空），不视为错误
-            if should_stop() {
-              Ok(content)
-            } else if content.trim() == "" {
-              Err("模型返回了空内容（该模型可能不支持当前请求格式，或触发了内容过滤）")
-            } else {
-              Ok(content)
-            }
-          }
-        }
-    }
-  }
-  let done_desc = match result {
-    Ok(r) => "成功(\{r.length()} 字符)"
-    Err(e) => "失败: \{e}"
-  }
-  log_append("=== 轻量对话 on_done: \{done_desc} ===")
-  on_done(result)
-}
-
 /// Async variant of agent_step: tools run without blocking the event loop,
 /// and the assistant turn is echoed back with its tool_calls (as required by
 /// OpenAI-compatible providers for follow-up tool results).
@@ -575,6 +385,8 @@ async fn agent_step_async(
   workdir~ : String = "",
   allowed_tools~ : Array[String] = [],
   sandbox_paths~ : Bool = false,
+  rules~ : Array[PermissionRule] = [],
+  policy_rules~ : Array[PermissionRule] = [],
 ) -> Result[StepResult, String] raise {
   let parsed = parse_json_or(resp_text)
   match err_message(parsed) {
@@ -611,7 +423,16 @@ async fn agent_step_async(
   for tc in tool_calls {
     on_tool(tc.name, tc.arguments)
     log_append("工具执行中: \{tc.name}")
-    let result = execute_tool_async(tc, confirm~, dangerous~, workdir~, allowed_tools~, sandbox_paths~)
+    let result = execute_tool_async(
+      tc,
+      confirm~,
+      dangerous~,
+      workdir~,
+      allowed_tools~,
+      sandbox_paths~,
+      rules~,
+      policy_rules~,
+    )
     log_append("工具结果: \{tc.name} (\{result.length()} 字符)")
     on_tool_result(result)
     working.push(Msg::ToolResult(tc.id, tc.name, result))
@@ -956,7 +777,40 @@ pub fn is_transient_error(e : String) -> Bool {
   lower.contains("semaphore timeout") ||
   lower.contains("connection refused") ||
   lower.contains("网络错误") ||
-  lower.contains("连接被拒绝")
+  lower.contains("连接被拒绝") ||
+  // 网关/上游账号池故障：对客户端来说同样是「换个时间点就恢复」的瞬时错误。
+  lower.contains("http 502") ||
+  lower.contains("http 503") ||
+  lower.contains("http 504") ||
+  lower.contains("bad gateway") ||
+  lower.contains("service unavailable") ||
+  lower.contains("gateway timeout") ||
+  lower.contains("upstream_error") ||
+  lower.contains("all accounts failed") ||
+  lower.contains("上游账号池")
+}
+
+///|
+/// 上游账号池 / 网关整体不可用（典型：HTTP 502 `all accounts failed`）。
+/// 这类错误值得用更长的退避多试几次，并且失败时要给用户一句能执行的提示，
+/// 而不是笼统的「协作失败」。
+pub fn is_upstream_pool_error(e : String) -> Bool {
+  let lower = ascii_lower(e)
+  lower.contains("all accounts failed") ||
+  lower.contains("上游账号池") ||
+  lower.contains("upstream_error") ||
+  lower.contains("bad gateway") ||
+  lower.contains("http 502")
+}
+
+///|
+/// 失败提示补充：只在错误可被用户直接处理时返回非空串。
+pub fn collaboration_error_hint(e : String) -> String {
+  if is_upstream_pool_error(e) {
+    "上游账号池暂时不可用（HTTP 502 / all accounts failed），已自动重试仍失败。请稍后重试，或在「设置 → 模型」切换到其他供应商/模型。"
+  } else {
+    ""
+  }
 }
 
 ///|
@@ -1003,87 +857,6 @@ pub fn build_history_msgs(
     }
   }
   out
-}
-
-/// 轻量对话请求：system + 会话历史 + 当前 user，不带 tools 字段，
-/// 模型无从发起工具调用，但能读到前几轮上下文。
-fn encode_chat_request(
-  cfg : Config,
-  prompt : String,
-  history~ : Array[Msg] = [],
-  system~ : String = chat_system_prompt,
-) -> String {
-  let buf = StringBuilder()
-  buf.write_string(
-    "{\"model\":" + json_escape(cfg.model) + ",\"messages\":[" +
-    "{\"role\":\"system\",\"content\":" + json_escape(system) + "}",
-  )
-  for m in history {
-    match m {
-      Msg::User(s) =>
-        buf.write_string(
-          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
-        )
-      Msg::UserMultimodal(s, _) =>
-        buf.write_string(
-          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
-        )
-      Msg::Assistant(s) =>
-        buf.write_string(
-          ",{\"role\":\"assistant\",\"content\":" + json_escape(s) + "}",
-        )
-      _ => ()
-    }
-  }
-  buf.write_string(",{\"role\":\"user\",\"content\":" + json_escape(prompt) + "}]}")
-  buf.to_string()
-}
-
-///|
-/// 轻量对话多模态请求：user content 为数组（text + image_url data URL），
-/// 历史轮次以纯文本形式前置。
-fn encode_chat_request_multimodal(
-  cfg : Config,
-  prompt : String,
-  images : Array[(String, String)],
-  history~ : Array[Msg] = [],
-  system~ : String = chat_system_prompt,
-) -> String {
-  let buf = StringBuilder()
-  buf.write_string(
-    "{\"model\":" + json_escape(cfg.model) + ",\"messages\":[" +
-    "{\"role\":\"system\",\"content\":" + json_escape(system) + "}",
-  )
-  for m in history {
-    match m {
-      Msg::User(s) =>
-        buf.write_string(
-          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
-        )
-      Msg::UserMultimodal(s, _) =>
-        buf.write_string(
-          ",{\"role\":\"user\",\"content\":" + json_escape(s) + "}",
-        )
-      Msg::Assistant(s) =>
-        buf.write_string(
-          ",{\"role\":\"assistant\",\"content\":" + json_escape(s) + "}",
-        )
-      _ => ()
-    }
-  }
-  buf.write_string(
-    ",{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":" +
-    json_escape(prompt) + "}",
-  )
-  for _i, img in images {
-    let (mime, b64) = img
-    buf.write_string(
-      ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:" +
-      mime + ";base64," + b64 + "\"}}",
-    )
-  }
-  buf.write_string("]}]}")
-  buf.to_string()
 }
 
 /// Encode conversation messages WITHOUT the surrounding brackets (the caller

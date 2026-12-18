@@ -18,6 +18,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 static wchar_t g_crash_dir[512];
 static wchar_t g_crash_log[600];
@@ -395,4 +396,209 @@ int32_t mc_secret_unprotect(const char *hex, int32_t hlen, char *out, int32_t ca
   out[n] = 0;
   LocalFree(out_blob.pbData);
   return n;
+}
+
+// ---- Synchronous captured process execution (see jsffi.native.mbt) ----
+// Spawns a raw UTF-16 command line with stdout/stderr redirected to files,
+// waits up to timeout_ms (<=0 means infinite), terminates on timeout and
+// writes the process exit code (4 bytes, little endian) to exit_out.
+// Returns 0 = completed, 1 = timed out, negative = -GetLastError().
+int32_t mc_exec_capture(const uint16_t *cmdline, const uint16_t *cwd,
+                        int32_t timeout_ms, const uint16_t *out_path,
+                        const uint16_t *err_path, uint8_t *exit_out) {
+  SECURITY_ATTRIBUTES sa;
+  sa.nLength = (DWORD)sizeof(sa);
+  sa.lpSecurityDescriptor = NULL;
+  sa.bInheritHandle = TRUE;
+  HANDLE hOut = CreateFileW((LPCWSTR)out_path, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (hOut == INVALID_HANDLE_VALUE) return -(int32_t)GetLastError();
+  HANDLE hErr = CreateFileW((LPCWSTR)err_path, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (hErr == INVALID_HANDLE_VALUE) {
+    int32_t e = -(int32_t)GetLastError();
+    CloseHandle(hOut);
+    return e;
+  }
+  HANDLE hIn = CreateFileW(L"\\\\.\\NUL", GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  STARTUPINFOW si;
+  ZeroMemory(&si, sizeof(si));
+  si.cb = (DWORD)sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+  si.wShowWindow = SW_HIDE;
+  si.hStdInput = hIn;
+  si.hStdOutput = hOut;
+  si.hStdError = hErr;
+  PROCESS_INFORMATION pi;
+  ZeroMemory(&pi, sizeof(pi));
+  size_t len = wcslen((LPCWSTR)cmdline);
+  wchar_t *mut = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+                                      (len + 1) * sizeof(wchar_t));
+  if (!mut) {
+    CloseHandle(hOut);
+    CloseHandle(hErr);
+    if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+    return -(int32_t)ERROR_NOT_ENOUGH_MEMORY;
+  }
+  memcpy(mut, cmdline, (len + 1) * sizeof(wchar_t));
+  BOOL ok = CreateProcessW(NULL, mut, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                           NULL,
+                           (cwd && cwd[0]) ? (LPCWSTR)cwd : NULL, &si, &pi);
+  DWORD err = GetLastError();
+  HeapFree(GetProcessHeap(), 0, mut);
+  CloseHandle(hOut);
+  CloseHandle(hErr);
+  if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+  if (!ok) return -(int32_t)err;
+  DWORD wait = WaitForSingleObject(pi.hProcess,
+                                   timeout_ms > 0 ? (DWORD)timeout_ms
+                                                  : INFINITE);
+  int32_t status = 0;
+  if (wait == WAIT_TIMEOUT) {
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 5000);
+    status = 1;
+  }
+  DWORD code = 0;
+  GetExitCodeProcess(pi.hProcess, &code);
+  exit_out[0] = (uint8_t)(code & 0xFF);
+  exit_out[1] = (uint8_t)((code >> 8) & 0xFF);
+  exit_out[2] = (uint8_t)((code >> 16) & 0xFF);
+  exit_out[3] = (uint8_t)((code >> 24) & 0xFF);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return status;
+}
+
+// ---- Background job process management (see jobs.mbt) ----
+// Keeps process handles in a fixed slot table so jobs.mbt can poll status /
+// exit code and terminate jobs without re-opening handles by pid.
+#define MC_BG_MAX 32
+typedef struct {
+  int used;
+  int finished;
+  HANDLE h;
+  DWORD pid;
+  DWORD exit_code;
+} mc_bg_entry;
+static mc_bg_entry g_bg[MC_BG_MAX];
+
+int64_t mc_bg_spawn(const uint16_t *cmdline, const uint16_t *cwd,
+                    const uint16_t *out_path, const uint16_t *err_path) {
+  int slot = -1;
+  for (int i = 0; i < MC_BG_MAX; i++) {
+    if (!g_bg[i].used) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) return -(int64_t)ERROR_TOO_MANY_OPEN_FILES;
+  SECURITY_ATTRIBUTES sa;
+  sa.nLength = (DWORD)sizeof(sa);
+  sa.lpSecurityDescriptor = NULL;
+  sa.bInheritHandle = TRUE;
+  HANDLE hOut = CreateFileW((LPCWSTR)out_path, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (hOut == INVALID_HANDLE_VALUE) return -(int64_t)GetLastError();
+  HANDLE hErr = CreateFileW((LPCWSTR)err_path, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (hErr == INVALID_HANDLE_VALUE) {
+    int64_t e = -(int64_t)GetLastError();
+    CloseHandle(hOut);
+    return e;
+  }
+  HANDLE hIn = CreateFileW(L"\\\\.\\NUL", GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  STARTUPINFOW si;
+  ZeroMemory(&si, sizeof(si));
+  si.cb = (DWORD)sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+  si.wShowWindow = SW_HIDE;
+  si.hStdInput = hIn;
+  si.hStdOutput = hOut;
+  si.hStdError = hErr;
+  PROCESS_INFORMATION pi;
+  ZeroMemory(&pi, sizeof(pi));
+  size_t len = wcslen((LPCWSTR)cmdline);
+  wchar_t *mut = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+                                      (len + 1) * sizeof(wchar_t));
+  if (!mut) {
+    CloseHandle(hOut);
+    CloseHandle(hErr);
+    if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+    return -(int64_t)ERROR_NOT_ENOUGH_MEMORY;
+  }
+  memcpy(mut, cmdline, (len + 1) * sizeof(wchar_t));
+  BOOL ok = CreateProcessW(NULL, mut, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                           NULL, (cwd && cwd[0]) ? (LPCWSTR)cwd : NULL, &si,
+                           &pi);
+  DWORD err = GetLastError();
+  HeapFree(GetProcessHeap(), 0, mut);
+  CloseHandle(hOut);
+  CloseHandle(hErr);
+  if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
+  if (!ok) return -(int64_t)err;
+  CloseHandle(pi.hThread);
+  g_bg[slot].used = 1;
+  g_bg[slot].finished = 0;
+  g_bg[slot].h = pi.hProcess;
+  g_bg[slot].pid = pi.dwProcessId;
+  g_bg[slot].exit_code = 0;
+  return (int64_t)(slot + 1);
+}
+
+int32_t mc_bg_pid(int64_t slot) {
+  if (slot < 1 || slot > MC_BG_MAX) return -1;
+  mc_bg_entry *e = &g_bg[slot - 1];
+  if (!e->used) return -1;
+  return (int32_t)e->pid;
+}
+
+// Returns -2147483647 while running, otherwise the exit code.
+int32_t mc_bg_poll(int64_t slot) {
+  if (slot < 1 || slot > MC_BG_MAX) return -2147483647;
+  mc_bg_entry *e = &g_bg[slot - 1];
+  if (!e->used) return -2147483647;
+  if (e->finished) return (int32_t)e->exit_code;
+  DWORD w = WaitForSingleObject(e->h, 0);
+  if (w == WAIT_TIMEOUT) return -2147483647;
+  DWORD code = 0;
+  GetExitCodeProcess(e->h, &code);
+  e->finished = 1;
+  e->exit_code = code;
+  return (int32_t)code;
+}
+
+int32_t mc_bg_kill(int64_t slot) {
+  if (slot < 1 || slot > MC_BG_MAX) return -1;
+  mc_bg_entry *e = &g_bg[slot - 1];
+  if (!e->used) return -1;
+  if (!e->finished) {
+    TerminateProcess(e->h, 1);
+    WaitForSingleObject(e->h, 5000);
+    e->finished = 1;
+    e->exit_code = 1;
+  }
+  return 0;
+}
+
+int32_t mc_bg_close(int64_t slot) {
+  if (slot < 1 || slot > MC_BG_MAX) return -1;
+  mc_bg_entry *e = &g_bg[slot - 1];
+  if (!e->used) return -1;
+  if (e->h) CloseHandle(e->h);
+  ZeroMemory(e, sizeof(*e));
+  return 0;
+}
+
+int32_t mc_sleep_ms(int32_t ms) {
+  if (ms > 0) Sleep((DWORD)ms);
+  return 0;
 }

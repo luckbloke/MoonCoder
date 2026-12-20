@@ -3,6 +3,43 @@
 // 使用独立临时目录，避免影响上面的示例插件（hello 工具数 = 1）断言。
 
 ///|
+fn plugin_test_base(name : String) -> String {
+  let win = @mooncoder.is_windows()
+  let tmp = if win {
+    @mooncoder.js_env_get("TEMP")
+  } else {
+    let t = @mooncoder.js_env_get("TMPDIR")
+    if t == "" {
+      "/tmp"
+    } else {
+      t
+    }
+  }
+  let base = if tmp == "" {
+    if win {
+      "D:\\mooncoder\\temp\\" + name
+    } else {
+      "/tmp/" + name
+    }
+  } else if win {
+    tmp + "\\" + name
+  } else {
+    tmp + "/" + name
+  }
+  @mooncoder.ensure_dir(base)
+  base
+}
+
+///|
+fn plugin_test_join(dir : String, child : String) -> String {
+  if @mooncoder.is_windows() {
+    dir + "\\" + child
+  } else {
+    dir + "/" + child
+  }
+}
+
+///|
 fn plugin_test_manifest_tool(
   tools : Array[PluginTool],
   name : String,
@@ -17,14 +54,10 @@ fn plugin_test_manifest_tool(
 
 ///|
 test "structured plugin manifest entry interpreter args and legacy command" {
-  let tmp = @mooncoder.js_env_get("TEMP")
-  let base = if tmp == "" {
-    "D:\\mooncoder\\temp\\mooncoder-plugin-structured-test"
-  } else {
-    tmp + "\\mooncoder-plugin-structured-test"
-  }
-  @mooncoder.ensure_dir(base + "\\plugins\\structured")
-  let manifest = base + "\\plugins\\structured\\plugin.json"
+  let base = plugin_test_base("mooncoder-plugin-structured-test")
+  let plugin_dir = plugin_test_join(plugin_test_join(base, "plugins"), "structured")
+  @mooncoder.ensure_dir(plugin_dir)
+  let manifest = plugin_test_join(plugin_dir, "plugin.json")
   @mooncoder.js_write_file(
     manifest,
     (

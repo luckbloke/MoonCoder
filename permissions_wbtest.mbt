@@ -89,7 +89,7 @@ test "command scanner splits subcommands and extracts paths" {
 
 ///|
 test "permission evaluation matches subcommands last-hit and outside paths" {
-  let cwd = "D:\\work\\proj"
+  let cwd = if is_windows() { "D:\\work\\proj" } else { "/work/proj" }
   // 子命令拆分后匹配：后半段 del /q 命中 deny
   let args = perm_test_cmd_args("echo ok & del /q tmp.txt")
   let r1 = evaluate_permission(
@@ -129,7 +129,9 @@ test "permission evaluation matches subcommands last-hit and outside paths" {
   )
   assert_eq(r3.decision, "deny")
   // 外部路径：outside 匹配工作区外，工作区内不匹配
-  let outside_args = perm_test_write_args("..\\outside\\a.txt")
+  let outside_args = perm_test_write_args(
+    if is_windows() { "..\\outside\\a.txt" } else { "../outside/a.txt" },
+  )
   let r4 = evaluate_permission(
     "write_file",
     outside_args,
@@ -138,7 +140,9 @@ test "permission evaluation matches subcommands last-hit and outside paths" {
     [],
   )
   assert_eq(r4.decision, "ask")
-  let inside_args = perm_test_write_args("src\\a.txt")
+  let inside_args = perm_test_write_args(
+    if is_windows() { "src\\a.txt" } else { "src/a.txt" },
+  )
   let r5 = evaluate_permission(
     "write_file",
     inside_args,
@@ -148,12 +152,19 @@ test "permission evaluation matches subcommands last-hit and outside paths" {
   )
   assert_eq(r5.decision, "")
   // 目录前缀
-  let secret_args = perm_test_write_args("..\\..\\secret\\a.txt")
+  let secret_args = perm_test_write_args(
+    if is_windows() { "..\\..\\secret\\a.txt" } else { "../../secret/a.txt" },
+  )
+  let secret_rule = if is_windows() {
+    "deny path D:\\secret"
+  } else {
+    "deny path /secret"
+  }
   let r6 = evaluate_permission(
     "write_file",
     secret_args,
     cwd,
-    perm_test_rules(["deny path D:\\secret"]),
+    perm_test_rules([secret_rule]),
     [],
   )
   assert_eq(r6.decision, "deny")
@@ -168,7 +179,9 @@ test "permission evaluation matches subcommands last-hit and outside paths" {
   )
   assert_eq(r7.decision, "deny")
   // run_command 重定向到外部路径也会被 path outside 捕获
-  let redir = perm_test_cmd_args("echo x >D:\\outside\\log.txt")
+  let redir = perm_test_cmd_args(
+    if is_windows() { "echo x >D:\\outside\\log.txt" } else { "echo x >/outside/log.txt" },
+  )
   let r8 = evaluate_permission(
     "run_command",
     redir,
@@ -181,7 +194,7 @@ test "permission evaluation matches subcommands last-hit and outside paths" {
 
 ///|
 test "policies only tighten and override user rules" {
-  let cwd = "D:\\work\\proj"
+  let cwd = if is_windows() { "D:\\work\\proj" } else { "/work/proj" }
   let args = perm_test_cmd_args("echo ok")
   let allow_user = perm_test_rules(["allow run_command echo"])
   let deny_user = perm_test_rules(["deny run_command echo"])
@@ -218,29 +231,24 @@ test "policies only tighten and override user rules" {
 
 ///|
 test "permission rule files load from workdir and exe dir" {
-  let tmp = js_env_get("TEMP")
-  let base = if tmp == "" {
-    "D:\\mooncoder\\temp\\perm-files-test"
-  } else {
-    tmp + "\\mooncoder-perm-files-test"
-  }
-  let wd = base + "\\work"
-  let exe = base + "\\exe"
-  ensure_dir(wd + "\\.mooncoder")
+  let base = test_tmp_base("mooncoder-perm-files-test")
+  let wd = test_path([base, "work"])
+  let exe = test_path([base, "exe"])
+  ensure_dir(test_path([wd, ".mooncoder"]))
   ensure_dir(exe)
   js_write_file(
-    wd + "\\.mooncoder\\permissions.json",
+    test_path([wd, ".mooncoder", "permissions.json"]),
     "{\"rules\":[\"allow run_command echo\",\"deny run_command del\"]}",
   )
   js_write_file(
-    wd + "\\.mooncoder\\policies.json",
+    test_path([wd, ".mooncoder", "policies.json"]),
     "{\"rules\":[\"allow run_command echo\",\"deny run_command format\"]}",
   )
   js_write_file(
-    exe + "\\mooncoder-policies.json",
+    test_path([exe, "mooncoder-policies.json"]),
     "{\"rules\":[\"ask path outside\"]}",
   )
-  js_write_file(exe + "\\permissions.json", "[\"ask write_file *\"]")
+  js_write_file(test_path([exe, "permissions.json"]), "[\"ask write_file *\"]")
   let (user, policy) = load_permission_rules_for_dirs(wd, exe)
   assert_eq(user.length(), 3)
   assert_eq(policy.length(), 2)
@@ -259,7 +267,7 @@ test "permission rule files load from workdir and exe dir" {
 
 ///|
 test "execute_tool enforces rules synchronously" {
-  let cwd = "D:\\work\\proj"
+  let cwd = if is_windows() { "D:\\work\\proj" } else { "/work/proj" }
   set_permission_rules([], [])
   set_permission_rules(perm_test_rules(["deny run_command echo secret"]), [])
   let out = execute_tool(
@@ -278,13 +286,7 @@ test "execute_tool enforces rules synchronously" {
 
 ///|
 async test "execute_tool_async applies rules before dangerous confirm" {
-  let tmp = js_env_get("TEMP")
-  let cwd = if tmp == "" {
-    "D:\\mooncoder\\temp\\perm-async-test"
-  } else {
-    tmp + "\\mooncoder-perm-async-test"
-  }
-  ensure_dir(cwd)
+  let cwd = test_tmp_base("mooncoder-perm-async-test")
   // ask 强制确认
   let confirm_calls = Ref(0)
   let out = execute_tool_async(

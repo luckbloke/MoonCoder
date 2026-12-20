@@ -1,10 +1,17 @@
 test "plugin tool dispatch through execute_tool" {
-  let tmp = js_env_get("TEMP")
-  let base = if tmp == "" { "D:\\mooncoder\\temp\\runtime-test" } else { tmp + "\\runtime-test" }
-  ensure_dir(base)
-  let echo = base + "\\echo.cmd"
-  js_write_file(echo, "@echo off\r\nchcp 65001 >nul\r\ntype \"%~1\"\r\n")
-  let cmd = "\"" + echo + "\""
+  let base = test_tmp_base("runtime-test")
+  let sep = if is_windows() { "\\" } else { "/" }
+  let echo = base + sep + (if is_windows() { "echo.cmd" } else { "echo.sh" })
+  if is_windows() {
+    js_write_file(echo, "@echo off\r\nchcp 65001 >nul\r\ntype \"%~1\"\r\n")
+  } else {
+    js_write_file(echo, "#!/bin/sh\ncat \"$1\"\n")
+  }
+  let cmd = if is_windows() {
+    "\"" + echo + "\""
+  } else {
+    "sh " + sh_quote_arg(echo)
+  }
   set_plugin_tools([
     PluginToolDef::make(
       "plugin_demo_echo",
@@ -38,50 +45,75 @@ test "plugin tool dispatch through execute_tool" {
 
 ///|
 fn runtime_test_base(name : String) -> String {
-  let tmp = js_env_get("TEMP")
-  let base = if tmp == "" {
-    "D:\\mooncoder\\temp\\" + name
-  } else {
-    tmp + "\\" + name
-  }
-  ensure_dir(base)
-  base
+  test_tmp_base(name)
 }
 
 ///|
 test "plugin structured entry runs cmd interpreter with extra args" {
   let base = runtime_test_base("mooncoder-plugin-entry-test")
-  js_write_file(
-    base + "\\entry tool.cmd",
-    "@echo off\r\nchcp 65001 >nul\r\necho entry-%~1-%~2\r\ntype \"%~3\"\r\n",
-  )
-  set_plugin_tools([
-    PluginToolDef::make(
-      "plugin_entry_cmd",
-      "结构化 cmd 入口",
-      "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}",
-      "",
-      base,
-      entry="entry tool.cmd",
-      interpreter="cmd",
-      extra_args=["one", "two", "{args_file}"],
-    ),
-  ])
-  let out = execute_tool(
-    ToolCall::make("e1", "plugin_entry_cmd", "{\"text\":\"entry-json-ok\"}"),
-  )
-  println("entry cmd out=[" + out + "]")
-  assert_true(out.contains("entry-one-two"))
-  assert_true(out.contains("entry-json-ok"))
-  set_plugin_tools([])
+  if is_windows() {
+    js_write_file(
+      base + "\\entry tool.cmd",
+      "@echo off\r\nchcp 65001 >nul\r\necho entry-%~1-%~2\r\ntype \"%~3\"\r\n",
+    )
+    set_plugin_tools([
+      PluginToolDef::make(
+        "plugin_entry_cmd",
+        "结构化 cmd 入口",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}",
+        "",
+        base,
+        entry="entry tool.cmd",
+        interpreter="cmd",
+        extra_args=["one", "two", "{args_file}"],
+      ),
+    ])
+    let out = execute_tool(
+      ToolCall::make("e1", "plugin_entry_cmd", "{\"text\":\"entry-json-ok\"}"),
+    )
+    println("entry cmd out=[" + out + "]")
+    assert_true(out.contains("entry-one-two"))
+    assert_true(out.contains("entry-json-ok"))
+    set_plugin_tools([])
+  } else {
+    js_write_file(
+      base + "/entry tool.sh",
+      "#!/bin/sh\necho \"entry-$1-$2\"\ncat \"$3\"\n",
+    )
+    set_plugin_tools([
+      PluginToolDef::make(
+        "plugin_entry_cmd",
+        "结构化 sh 入口",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}",
+        "",
+        base,
+        entry="entry tool.sh",
+        interpreter="sh",
+        extra_args=["one", "two", "{args_file}"],
+      ),
+    ])
+    let out = execute_tool(
+      ToolCall::make("e1", "plugin_entry_cmd", "{\"text\":\"entry-json-ok\"}"),
+    )
+    println("entry sh out=[" + out + "]")
+    assert_true(out.contains("entry-one-two"))
+    assert_true(out.contains("entry-json-ok"))
+    set_plugin_tools([])
+  }
 }
 
 ///|
 test "plugin entry infers interpreter from extension" {
   let base = runtime_test_base("mooncoder-plugin-infer-test")
+  let entry = if is_windows() { "infer.cmd" } else { "infer.sh" }
+  let content = if is_windows() {
+    "@echo off\r\nchcp 65001 >nul\r\necho infer-%~1\r\n"
+  } else {
+    "#!/bin/sh\necho \"infer-$1\"\n"
+  }
   js_write_file(
-    base + "\\infer.cmd",
-    "@echo off\r\nchcp 65001 >nul\r\necho infer-%~1\r\n",
+    base + (if is_windows() { "\\" } else { "/" }) + entry,
+    content,
   )
   set_plugin_tools([
     PluginToolDef::make(
@@ -90,7 +122,7 @@ test "plugin entry infers interpreter from extension" {
       "{\"type\":\"object\",\"properties\":{}}",
       "",
       base,
-      entry="infer.cmd",
+      entry=entry,
     ),
   ])
   let out = execute_tool(
@@ -123,17 +155,22 @@ test "plugin entry missing file reports a clear error" {
 
 ///|
 test "native plugin tool runs a direct executable" {
-  let root = js_env_get("SystemRoot")
-  let findstr = if root == "" {
-    "C:\\Windows\\System32\\findstr.exe"
+  let base = runtime_test_base("mooncoder-plugin-native-test")
+  let (exe, extra) = if is_windows() {
+    let root = js_env_get("SystemRoot")
+    let findstr = if root == "" {
+      "C:\\Windows\\System32\\findstr.exe"
+    } else {
+      root + "\\System32\\findstr.exe"
+    }
+    (findstr, ["/R", ".*", "{args_file}"])
   } else {
-    root + "\\System32\\findstr.exe"
+    ("/bin/cat", ["{args_file}"])
   }
-  if !js_path_exists(findstr) {
-    println("findstr.exe not found, skipping native plugin test")
+  if !js_path_exists(exe) {
+    println("direct executable not found, skipping native plugin test")
     return
   }
-  let base = runtime_test_base("mooncoder-plugin-native-test")
   set_plugin_tools([
     PluginToolDef::make(
       "plugin_native_echo",
@@ -141,9 +178,9 @@ test "native plugin tool runs a direct executable" {
       "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}",
       "",
       base,
-      entry=findstr,
+      entry=exe,
       interpreter="direct",
-      extra_args=["/R", ".*", "{args_file}"],
+      extra_args=extra,
     ),
   ])
   let out = execute_tool(
@@ -196,7 +233,13 @@ test "plugin structured cmd entry rejects unsafe args after placeholder expansio
   let out2 = execute_tool(
     ToolCall::make("u2", "plugin_unsafe_infer", "{}"),
   )
-  assert_true(out2.contains("不安全字符"))
+  if is_windows() {
+    assert_true(out2.contains("不安全字符"))
+  } else {
+    // Linux 下 .cmd 扩展名本身就不受支持，推断阶段即拒绝且不会执行
+    assert_true(out2.has_prefix("ERROR:"))
+    assert_true(out2.contains("不支持的插件入口扩展名"))
+  }
   assert_true(!js_path_exists(marker))
   set_plugin_tools([])
 }
@@ -204,9 +247,10 @@ test "plugin structured cmd entry rejects unsafe args after placeholder expansio
 ///|
 test "plugin structured cmd entry rejects unsafe entry path" {
   let base = runtime_test_base("mooncoder-plugin-unsafe-entry-test")
-  let marker = base + "\\entry-injected.txt"
+  let sep = if is_windows() { "\\" } else { "/" }
+  let marker = base + sep + "entry-injected.txt"
   ignore(js_delete_file(marker))
-  let bad_entry = base + "\\bad&name.cmd"
+  let bad_entry = base + sep + "bad&name.cmd"
   js_write_file(
     bad_entry,
     "@echo off\r\necho injected>\"%~dp0entry-injected.txt\"\r\n",
@@ -233,10 +277,11 @@ test "plugin structured cmd entry rejects unsafe entry path" {
 ///|
 async test "plugin cmd entry rejects unsafe args on async path" {
   let base = runtime_test_base("mooncoder-plugin-unsafe-async-test")
-  let marker = base + "\\async-injected.txt"
+  let sep = if is_windows() { "\\" } else { "/" }
+  let marker = base + sep + "async-injected.txt"
   ignore(js_delete_file(marker))
   js_write_file(
-    base + "\\async-unsafe.cmd",
+    base + sep + "async-unsafe.cmd",
     "@echo off\r\necho injected>\"%~dp0async-injected.txt\"\r\n",
   )
   set_plugin_tools([
@@ -264,10 +309,17 @@ async test "plugin cmd entry rejects unsafe args on async path" {
 ///|
 async test "plugin structured entry works on the async desktop path" {
   let base = runtime_test_base("mooncoder-plugin-entry-async-test")
-  js_write_file(
-    base + "\\async entry.cmd",
-    "@echo off\r\nchcp 65001 >nul\r\necho async-entry-%~1\r\n",
-  )
+  let sep = if is_windows() { "\\" } else { "/" }
+  let (entry, interpreter, content) = if is_windows() {
+    (
+      "async entry.cmd",
+      "cmd",
+      "@echo off\r\nchcp 65001 >nul\r\necho async-entry-%~1\r\n",
+    )
+  } else {
+    ("async entry.sh", "sh", "#!/bin/sh\necho \"async-entry-$1\"\n")
+  }
+  js_write_file(base + sep + entry, content)
   set_plugin_tools([
     PluginToolDef::make(
       "plugin_entry_async",
@@ -275,8 +327,8 @@ async test "plugin structured entry works on the async desktop path" {
       "{\"type\":\"object\",\"properties\":{}}",
       "",
       base,
-      entry="async entry.cmd",
-      interpreter="cmd",
+      entry=entry,
+      interpreter=interpreter,
       extra_args=["{args_file}"],
     ),
   ])

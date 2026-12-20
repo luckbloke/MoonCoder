@@ -27,7 +27,7 @@
 
 ///|
 /// 增量类型：正文 / 思考链 / 工具条目。
-enum AiPart {
+priv enum AiPart {
   Content
   Reasoning
   Tool
@@ -36,7 +36,7 @@ enum AiPart {
 ///|
 /// 集成 → UI 的事件。`key` 是镜像会话键（platform:conversation_id），
 /// 用它而不是数组下标：会话被删除 / 重排时不会写错位置。
-enum IntegrationEvent {
+priv enum IntegrationEvent {
   /// 确保镜像会话存在，追加用户消息 + 空 AI 占位（等待增量）
   MirrorUser(key~ : String, title~ : String, text~ : String)
   /// 增量内容（text 由投递方格式化好，UI 只做拼接）

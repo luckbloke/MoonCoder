@@ -3,21 +3,14 @@
 
 ///|
 fn code_mode_test_base() -> String {
-  let tmp = js_env_get("TEMP")
-  let base = if tmp == "" {
-    "D:\\mooncoder\\temp\\mooncoder-codemode-test"
-  } else {
-    tmp + "\\mooncoder-codemode-test"
-  }
-  ensure_dir(base)
-  base
+  test_tmp_base("mooncoder-codemode-test")
 }
 
 ///|
 test "code mode substitutes variables inside and outside JSON strings" {
   set_permission_rules([], [])
   let base = code_mode_test_base()
-  js_write_file(base + "\\input.txt", "hello-code-mode")
+  js_write_file(test_path([base, "input.txt"]), "hello-code-mode")
   let plan =
     #|{
     #|  "steps": [
@@ -35,8 +28,8 @@ test "code mode substitutes variables inside and outside JSON strings" {
   println("code mode out=[" + out + "]")
   assert_true(out.contains("steps=5"))
   assert_true(!out.contains("stopped_early"))
-  assert_eq(js_read_file(base + "\\copy.txt"), "hello-code-mode")
-  assert_eq(js_read_file(base + "\\outside.txt"), "hello-code-mode")
+  assert_eq(js_read_file(test_path([base, "copy.txt"])), "hello-code-mode")
+  assert_eq(js_read_file(test_path([base, "outside.txt"])), "hello-code-mode")
 }
 
 ///|
@@ -56,7 +49,7 @@ test "code mode stop_on_error stops or continues as configured" {
   )
   assert_true(out_stop.contains("stopped_early=true"))
   assert_true(out_stop.contains("steps=1"))
-  assert_true(!js_path_exists(base + "\\should-not-exist.txt"))
+  assert_true(!js_path_exists(test_path([base, "should-not-exist.txt"])))
   let plan_cont =
     #|{
     #|  "stop_on_error": false,
@@ -71,7 +64,7 @@ test "code mode stop_on_error stops or continues as configured" {
   )
   assert_true(out_cont.contains("steps=2"))
   assert_true(!out_cont.contains("stopped_early"))
-  assert_true(js_path_exists(base + "\\continued.txt"))
+  assert_true(js_path_exists(test_path([base, "continued.txt"])))
 }
 
 ///|
@@ -117,7 +110,7 @@ fn code_mode_read_plan(n : Int, extra : String) -> String {
 test "code mode step limit default 50 and tunable max_steps up to 200" {
   set_permission_rules([], [])
   let base = code_mode_test_base()
-  js_write_file(base + "\\input.txt", "x")
+  js_write_file(test_path([base, "input.txt"]), "x")
   // 默认上限 50：51 步被拒绝，并提示 max_steps
   let over_default = execute_tool(
     ToolCall::make("cl1", "code_mode", code_mode_read_plan(51, "")),
@@ -183,7 +176,7 @@ async test "code mode inherits allowed tools and permission rules" {
     allowed_tools=["code_mode", "read_file"],
   )
   assert_true(out_allowed.contains("不允许使用工具 write_file"))
-  assert_true(!js_path_exists(base + "\\denied.txt"))
+  assert_true(!js_path_exists(test_path([base, "denied.txt"])))
   // 权限规则 deny 同样作用于步骤
   let plan_cmd =
     #|{"steps":[{"id":"c","tool":"run_command","arguments":{"command":"echo secret"}}]}
@@ -202,8 +195,14 @@ async test "code mode inherits sandbox and rule allow skips confirm" {
   set_permission_rules([], [])
   let base = code_mode_test_base()
   // 沙箱越界写被拒绝
-  let plan_escape =
-    #|{"steps":[{"id":"w","tool":"write_file","arguments":{"path":"..\\code-outside.txt","content":"x"}}]}
+  let escape_rel = if is_windows() {
+    "..\\code-outside.txt"
+  } else {
+    "../code-outside.txt"
+  }
+  let plan_escape = "{\"steps\":[{\"id\":\"w\",\"tool\":\"write_file\",\"arguments\":{\"path\":" +
+    json_escape(escape_rel) +
+    ",\"content\":\"x\"}}]}"
   let out_escape = execute_tool_async(
     ToolCall::make("cb1", "code_mode", plan_escape),
     confirm=fn(_, _) { true },
@@ -229,5 +228,5 @@ async test "code mode inherits sandbox and rule allow skips confirm" {
   )
   assert_eq(confirm_calls.val, 0)
   assert_true(out_ok.contains("OK:"))
-  assert_eq(js_read_file(base + "\\allowed.txt"), "allowed-content")
+  assert_eq(js_read_file(test_path([base, "allowed.txt"])), "allowed-content")
 }

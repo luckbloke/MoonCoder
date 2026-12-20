@@ -11,7 +11,7 @@
 /// 布局（矩形与尺寸）全部来自 `SceneLayout`（layout.mbt 的纯函数），
 /// 本文件不做窗口相关的几何推导。
 
-struct EmitCtx {
+priv struct EmitCtx {
   ctx : DesktopCtx
   layout : SceneLayout
   state : AppState
@@ -726,7 +726,7 @@ fn emit_transcript(e : EmitCtx) -> Unit {
   // 卡片一出现，正文就会画到卡片/输入框下面（表现为「输入区上移遮挡文字」）。
   let transcript_bottom = e.layout.queue_rect.top() - 8.0
   let content_top = e.layout.content_top
-  let max_units = e.layout.max_units
+  let text_w = e.layout.text_w
   let scroll = e.layout.scroll
   // ---- Transcript (newest at the bottom, older lines scroll up) ----
   let rendered : Array[@scene.SceneItem] = []
@@ -816,7 +816,6 @@ fn emit_transcript(e : EmitCtx) -> Unit {
   let msg_line_rects : Array[(Int, Int, Int, @primitives.Rect)] = []
   let (sel_m1, sel_o1, sel_m2, sel_o2) = desktop_msg_sel_range(state)
   let sel_visible = sel_m1 >= 0 && (sel_m1 != sel_m2 || sel_o1 != sel_o2)
-  let max_units_small = (max_units.to_double() * FONT_SIZE / SMALL_SIZE).to_int().clamp(min=10, max=300)
   let mut row_y = transcript_bottom - 2.0 + scroll.to_double() * LINE_HEIGHT
   let total = state.msgs.length()
   let mut index = total
@@ -824,7 +823,7 @@ fn emit_transcript(e : EmitCtx) -> Unit {
   while index > 0 && !stop {
     index -= 1
     let msg = state.msgs[index]
-    let lines = desktop_msg_lines(ctx, msg, index, max_units)
+    let lines = desktop_msg_lines(ctx, msg, index, text_w)
     let color = match msg.role {
       "user" => theme.user
       "ai" => theme.ai
@@ -851,7 +850,7 @@ fn emit_transcript(e : EmitCtx) -> Unit {
       }
       rows.push((head, SMALL_SIZE, theme.dim))
       if msg.show_reasoning {
-        for l in desktop_wrap_cached(ctx, "\{index}:r", msg.reasoning, max_units_small) {
+        for l in desktop_wrap_cached(ctx, "\{index}:r", msg.reasoning, text_w, SMALL_SIZE) {
           rows.push((l, SMALL_SIZE, theme.dim))
         }
       }
@@ -866,7 +865,7 @@ fn emit_transcript(e : EmitCtx) -> Unit {
       rows.push((head, SMALL_SIZE, theme.dim))
       if msg.show_tools {
         for ti, entry in msg.tool_log {
-          for l in desktop_wrap_cached(ctx, "\{index}:t\{ti}", entry, max_units_small) {
+          for l in desktop_wrap_cached(ctx, "\{index}:t\{ti}", entry, text_w, SMALL_SIZE) {
             rows.push((l, SMALL_SIZE, theme.dim))
           }
         }
@@ -879,7 +878,7 @@ fn emit_transcript(e : EmitCtx) -> Unit {
     let spans = if msg.role == "sys" {
       []
     } else {
-      desktop_wrap_spans(msg.text, max_units)
+      desktop_wrap_spans_width(msg.text, text_w, FONT_SIZE)
     }
     let content_height = rows.length().to_double() * LINE_HEIGHT
     // message background + role accent bar (always on the left)
@@ -1529,7 +1528,7 @@ fn emit_input_tools(e : EmitCtx) -> Unit {
   // 是不是零矩形（未发布 / 宽度不足），比反复重启猜要快得多。
   if !g_input_tools_logged.val {
     g_input_tools_logged.val = true
-    @mooncoder.log_append(
+    @mooncoder.log_debug(
       "input tools: w=\{state.width} input_w=\{input_w} att=\{att_ok} ws=\{ws_ok} mdl=\{mdl_ok} perm=\{perm_ok}",
     )
   }
@@ -2097,7 +2096,7 @@ fn emit_workspace(e : EmitCtx) -> Unit {
       if wy + 20.0 > state.height {
         break
       }
-      let full = if browse == "." { f } else { browse + "\\" + f }
+      let full = desktop_join_path(browse, f)
       let is_dir = @mooncoder.js_is_dir(full)
       let r = desktop_rect(px + 8.0, wy, WORKSPACE_W - 16.0, 19.0)
       let hovered = pt_in(r, hp0)
@@ -2918,6 +2917,39 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       SMALL_SIZE,
     )
     cy = cy + 34.0 + 36.0 + 12.0
+    // --- 调试日志开关（默认关闭：仅 INFO；开启后额外写入 DEBUG 诊断）---
+    let debug_row = desktop_rect(inner_l, cy, inner_w, 48.0)
+    if pt_in(debug_row, hp0) {
+      e.quad(debug_row, theme.msg_user_bg)
+    }
+    e.text(
+      desktop_rect(inner_l + 8.0, cy + 6.0, inner_w - 100.0, 16.0),
+      "调试日志",
+      11.0,
+      theme.fg,
+    )
+    e.text(
+      desktop_rect(inner_l + 8.0, cy + 24.0, inner_w - 100.0, 14.0),
+      "记录流式增量、present busy 等高频诊断信息（保存后生效）",
+      9.5,
+      theme.dim,
+    )
+    let dsw = desktop_rect(inner_l + inner_w - 56.0, cy + 15.0, 36.0, 18.0)
+    e.quad(dsw, if sd.debug_log { theme.accent } else { theme.border })
+    e.quad(
+      desktop_rect(
+        if sd.debug_log { dsw.left() + 19.0 } else { dsw.left() + 2.0 },
+        cy + 17.0,
+        14.0,
+        14.0,
+      ),
+      desktop_c(255, 255, 255),
+    )
+    cy += 52.0
+    ctx.layout.val = {
+      ..ctx.layout.val,
+      settings_mode_toggle_rects: [("debug_log", debug_row)],
+    }
     // --- 危险操作说明 ---
     e.text(
       desktop_rect(inner_l, cy, inner_w, 18.0),
@@ -3891,7 +3923,7 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
       )
       e.text(
         desktop_rect(inner_l, cy + 19.0, inner_w, 14.0),
-        "在 \{base}\\plugins 放置 plugin.json 即可接入自定义工具（保存后生效）",
+        "在 \{desktop_join_path(base, "plugins")} 放置 plugin.json 即可接入自定义工具（保存后生效）",
         10.0,
         theme.dim,
       )
@@ -3920,7 +3952,7 @@ fn emit_settings_dialog(e : EmitCtx) -> Unit {
         e.quad(r, theme.input_box)
         e.text(
           desktop_rect(inner_l + 12.0, cy + 8.0, inner_w - 24.0, 16.0),
-          "尚未发现插件。点「创建示例」生成 plugins\\hello，或参考 plugins\\README.md。",
+          "尚未发现插件。点「创建示例」生成 \{desktop_join_path("plugins", "hello")}，或参考 \{desktop_join_path("plugins", "README.md")}。",
           10.5,
           theme.dim,
         )

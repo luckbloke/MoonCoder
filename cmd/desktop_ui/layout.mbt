@@ -34,7 +34,7 @@ pub struct SceneLayout {
   track_rect : @primitives.Rect
   welcome_bottom : Double
   content_top : Double
-  max_units : Int
+  text_w : Double
   total_lines : Int
   visible : Int
   max_scroll : Int
@@ -90,6 +90,23 @@ fn desktop_layout_input_width(
 ) -> Double {
   let (_, _, w) = desktop_layout_input_geometry(width, sidebar_w, workspace_w)
   w
+}
+
+///|
+/// 会话区正文可用像素宽度（与 `msgs_rect` 和逐行文本 bounds 共用）。
+fn desktop_layout_text_width(
+  width : Double,
+  sidebar_w : Double,
+  workspace_w : Double,
+) -> Double {
+  let content_left = MARGIN + sidebar_w
+  let raw_right = width - workspace_w - MARGIN - 14.0
+  let content_right = if raw_right < content_left + 1.0 {
+    content_left + 1.0
+  } else {
+    raw_right
+  }
+  desktop_clamp(content_right - content_left, 20.0, 100000.0)
 }
 
 ///|
@@ -149,10 +166,11 @@ fn desktop_layout_metrics(
   } else {
     desktop_rect(0.0, 0.0, 0.0, 0.0)
   }
+  let text_w = desktop_layout_text_width(width, sidebar_w, workspace_w)
   let msgs_rect = desktop_rect(
     content_left,
     transcript_top,
-    desktop_clamp(content_right - content_left, 20.0, 100000.0),
+    text_w,
     desktop_clamp(queue_top - 10.0 - transcript_top, 0.0, 100000.0),
   )
   let track_rect = desktop_rect(
@@ -164,11 +182,6 @@ fn desktop_layout_metrics(
   // fixed welcome block: pinned to the top of the transcript, never scrolls
   let welcome_bottom = transcript_top + WELCOME_H
   let content_top = welcome_bottom
-  let max_units = desktop_clampi(
-    (msgs_rect.size().width() / (FONT_SIZE * 0.62)).to_int(),
-    10,
-    200,
-  )
   let visible = desktop_clampi(
     ((queue_top - 10.0 - welcome_bottom) / LINE_HEIGHT).to_int(),
     0,
@@ -201,7 +214,7 @@ fn desktop_layout_metrics(
     track_rect,
     welcome_bottom,
     content_top,
-    max_units,
+    text_w,
     total_lines: 0,
     visible,
     max_scroll: 0,

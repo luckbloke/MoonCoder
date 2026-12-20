@@ -94,7 +94,7 @@ let g_plugin_tools : Ref[Array[PluginToolDef]] = Ref([])
 /// or after a plugin is enabled/disabled).
 pub fn set_plugin_tools(defs : Array[PluginToolDef]) -> Unit {
   g_plugin_tools.val = defs
-  log_append("plugin tools 注入: \{defs.length()} 个")
+  log_debug("plugin tools 注入: \{defs.length()} 个")
 }
 
 ///|
@@ -113,19 +113,60 @@ fn find_plugin_tool(name : String) -> PluginToolDef? {
 }
 
 ///|
-let g_plugin_args_seq : Ref[Int] = Ref(0)
-
-///|
 fn plugin_args_path() -> String {
-  let t = js_env_get("TEMP")
-  let base = if t == "" { "." } else { t }
-  g_plugin_args_seq.val += 1
-  base +
-  "\\mooncoder-plugin-args-" +
-  js_ms_to_string(js_now_ms()) +
-  "-" +
-  g_plugin_args_seq.val.to_string() +
-  ".json"
+  native_tmp_file("mooncoder-plugin-args-", ".json")
+}
+
+/// POSIX shell single-quote escaping: 'abc' -> 'a'\''bc'.
+fn sh_quote_arg(arg : String) -> String {
+  if arg != "" &&
+    !arg.contains(" ") &&
+    !arg.contains("\t") &&
+    !arg.contains("\n") &&
+    !arg.contains("\"") &&
+    !arg.contains("'") &&
+    !arg.contains("\\") &&
+    !arg.contains("$") &&
+    !arg.contains("&") &&
+    !arg.contains("|") &&
+    !arg.contains(";") &&
+    !arg.contains("(") &&
+    !arg.contains(")") &&
+    !arg.contains("<") &&
+    !arg.contains(">") &&
+    !arg.contains("*") &&
+    !arg.contains("?") &&
+    !arg.contains("[") &&
+    !arg.contains("]") &&
+    !arg.contains("#") &&
+    !arg.contains("~") &&
+    !arg.contains("`") &&
+    !arg.contains("!") &&
+    !arg.contains("{") &&
+    !arg.contains("}") {
+    return arg
+  }
+  let sb = StringBuilder()
+  sb.write_char('\'')
+  for ch in arg {
+    if ch == '\'' {
+      sb.write_string("'\\''")
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.write_char('\'')
+  sb.to_string()
+}
+
+fn build_posix_cmdline(program : String, args : Array[String]) -> String {
+  let sb = StringBuilder()
+  sb.write_string(sh_quote_arg(program))
+  for a in args {
+    sb.write_char(' ')
+    sb.write_string(sh_quote_arg(a))
+  }
+  sb.to_string()
 }
 
 /// Build the shell command for a plugin invocation, materializing the args
@@ -133,7 +174,7 @@ fn plugin_args_path() -> String {
 fn plugin_command_line(def : PluginToolDef, args : String) -> (String, String) {
   let af = plugin_args_path()
   js_write_file(af, args)
-  let quoted_args = "\"" + af + "\""
+  let quoted_args = if is_windows() { "\"" + af + "\"" } else { sh_quote_arg(af) }
   let with_dir = if def.plugin_dir == "" {
     def.command
   } else {
@@ -151,7 +192,7 @@ fn plugin_command_line(def : PluginToolDef, args : String) -> (String, String) {
 fn plugin_prepare_args(args : String) -> (String, String) {
   let af = plugin_args_path()
   js_write_file(af, args)
-  (af, "\"" + af + "\"")
+  (af, if is_windows() { "\"" + af + "\"" } else { sh_quote_arg(af) })
 }
 
 ///|
@@ -378,19 +419,20 @@ pub fn ensure_dir(path : String) -> Unit {
   if path == "" || js_is_dir(path) {
     return
   }
-  // 逐级创建：CreateDirectoryW 不递归；统一分隔符，跳过盘符/已有层级。
-  let norm = path.replace(old="/", new="\\")
+  let win = is_windows()
+  let sep = if win { '\\' } else { '/' }
+  let norm = if win { path.replace(old="/", new="\\") } else { path }
   let mut acc = ""
   for ch in norm {
-    if ch == '\\' {
+    if ch == sep {
       if acc != "" && !acc.has_suffix(":") {
-        let _ = c_create_directory_w(utf8_path_to_wide(acc), 0L)
+        let _ = c_create_dir(cstr(acc))
       }
     }
     acc = acc + ch.to_string()
   }
   if acc != "" && !js_is_dir(acc) {
-    let _ = c_create_directory_w(utf8_path_to_wide(acc), 0L)
+    let _ = c_create_dir(cstr(acc))
   }
 }
 
@@ -561,7 +603,11 @@ pub fn exec_program_sync(
   timeout_ms~ : Int = 120000,
 ) -> ExecResult {
   let start = js_now_ms()
-  let cmdline = build_win_cmdline(program, args)
+  let cmdline = if is_windows() {
+    build_win_cmdline(program, args)
+  } else {
+    build_posix_cmdline(program, args)
+  }
   let raw = js_exec_sync(cmdline, cwd, timeout_ms)
   raw_to_exec(raw, program, start)
 }
@@ -623,24 +669,32 @@ pub async fn exec_program_async(
   }
 }
 
-/// 通过 cmd.exe 同步执行 shell 命令（CLI / 测试路径）。
+/// 通过系统 shell 同步执行命令（Windows: cmd.exe；POSIX: /bin/sh）。
 pub fn exec_shell_sync(
   cmd : String,
   cwd~ : String = "",
   timeout_ms~ : Int = 120000,
 ) -> ExecResult {
   let start = js_now_ms()
-  let raw = js_exec_sync("cmd /c chcp 65001 >nul & " + cmd, cwd, timeout_ms)
-  raw_to_exec(raw, "cmd", start)
+  let raw = if is_windows() {
+    js_exec_sync("cmd /c chcp 65001 >nul & " + cmd, cwd, timeout_ms)
+  } else {
+    js_exec_sync(cmd, cwd, timeout_ms)
+  }
+  raw_to_exec(raw, if is_windows() { "cmd" } else { "sh" }, start)
 }
 
-/// 通过 cmd.exe 异步执行 shell 命令（桌面路径）。
+/// 通过系统 shell 异步执行命令（桌面路径）。
 pub async fn exec_shell_async(
   cmd : String,
   cwd~ : String = "",
   timeout_ms~ : Int = 120000,
 ) -> ExecResult raise {
-  exec_program_async("cmd", ["/c", "chcp 65001 >nul & " + cmd], cwd~, timeout_ms~)
+  if is_windows() {
+    exec_program_async("cmd", ["/c", "chcp 65001 >nul & " + cmd], cwd~, timeout_ms~)
+  } else {
+    exec_program_async("/bin/sh", ["-c", cmd], cwd~, timeout_ms~)
+  }
 }
 
 ///|
@@ -657,18 +711,16 @@ fn save_full_output(content : String, cwd : String) -> String {
     ".log"
   let mut path = ""
   if cwd != "" {
-    let dir = cwd + "\\.mooncoder\\output"
+    let dir = join_path(join_path(cwd, ".mooncoder"), "output")
     ensure_dir(dir)
-    let cand = dir + "\\" + name
+    let cand = join_path(dir, name)
     js_write_file(cand, content)
     if js_path_exists(cand) {
       path = cand
     }
   }
   if path == "" {
-    let tmp = js_env_get("TEMP")
-    let base = if tmp == "" { "." } else { tmp }
-    let cand = base + "\\mooncoder-" + name
+    let cand = native_tmp_file("mooncoder-", ".log")
     js_write_file(cand, content)
     path = cand
   }

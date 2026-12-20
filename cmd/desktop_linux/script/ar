@@ -1,0 +1,4 @@
+#!/bin/sh
+# gpui resolves package-level archiver paths relative to the workspace root
+# (cmd/desktop_linux); delegate to MoonCoder's wrapper.
+exec sh "$(dirname "$0")/../../../scripts/linux/ar" "$@"

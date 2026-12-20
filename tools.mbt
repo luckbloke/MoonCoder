@@ -258,9 +258,10 @@ fn norm_path(p : String) -> String {
     i = i + 1
   }
   let sb = StringBuilder()
+  let sep = if is_windows() { '\u{5C}' } else { '/' }
   for idx, seg in segs {
     if idx > 0 {
-      sb.write_char('\u{5C}')
+      sb.write_char(sep)
     }
     sb.write_string(seg)
   }
@@ -274,12 +275,16 @@ fn path_within_root(root : String, path : String) -> Bool {
   if root == "" {
     return true
   }
-  let r = norm_path(root).to_lower()
+  let win = is_windows()
+  let sep = if win { "\\" } else { "/" }
+  let r = norm_path(root)
+  let r = if win { r.to_lower() } else { r }
   if r == "" {
     return true
   }
-  let p = norm_path(path).to_lower()
-  p == r || p.has_prefix(r + "\\")
+  let p = norm_path(path)
+  let p = if win { p.to_lower() } else { p }
+  p == r || p.has_prefix(r + sep)
 }
 
 ///|
@@ -303,7 +308,7 @@ fn resolve_tool_path_in(p : String, cwd : String) -> String {
   }
   let n = path.length()
   let mut is_abs = false
-  if n >= 2 {
+  if is_windows() && n >= 2 {
     let c0 = path.code_unit_at(0).to_int()
     let c1 = path.code_unit_at(1).to_int()
     let alpha = (c0 >= 0x41 && c0 <= 0x5A) || (c0 >= 0x61 && c0 <= 0x7A)
@@ -311,15 +316,21 @@ fn resolve_tool_path_in(p : String, cwd : String) -> String {
       is_abs = true
     }
   }
-  if path.has_prefix("\\\\") || path.has_prefix("\\") || path.has_prefix("/") {
+  if is_windows() {
+    if path.has_prefix("\\\\") || path.has_prefix("\\") || path.has_prefix("/") {
+      is_abs = true
+    }
+  } else if path.has_prefix("/") {
     is_abs = true
   }
   if is_abs || dir == "" {
     path
   } else if dir.has_suffix("\\") || dir.has_suffix("/") {
     dir + path
-  } else {
+  } else if is_windows() {
     dir + "\\" + path
+  } else {
+    dir + "/" + path
   }
 }
 
@@ -573,31 +584,47 @@ fn script_ext(path : String) -> String {
 ///|
 /// 脚本解释器的人类可读名称（用于确认弹窗预览）。
 pub fn script_interpreter_label(path : String) -> String {
-  match script_ext(path) {
-    ".cmd" | ".bat" => "cmd.exe"
-    ".ps1" => "powershell"
-    ".py" => "python"
-    ".js" | ".mjs" | ".cjs" => "node"
-    ".sh" => "bash"
-    ".exe" | ".com" => "直接执行"
-    _ => "（不支持的扩展名）"
+  if is_windows() {
+    match script_ext(path) {
+      ".cmd" | ".bat" => "cmd.exe"
+      ".ps1" => "powershell"
+      ".py" => "python"
+      ".js" | ".mjs" | ".cjs" => "node"
+      ".sh" => "bash"
+      ".exe" | ".com" => "直接执行"
+      _ => "（不支持的扩展名）"
+    }
+  } else {
+    match script_ext(path) {
+      ".py" => "python3"
+      ".js" | ".mjs" | ".cjs" => "node"
+      ".sh" => "bash"
+      _ => "（不支持的扩展名）"
+    }
   }
 }
 
 ///|
 fn script_ext_supported(ext : String) -> Bool {
-  match ext {
-    ".cmd"
-    | ".bat"
-    | ".ps1"
-    | ".py"
-    | ".js"
-    | ".mjs"
-    | ".cjs"
-    | ".sh"
-    | ".exe"
-    | ".com" => true
-    _ => false
+  if is_windows() {
+    match ext {
+      ".cmd"
+      | ".bat"
+      | ".ps1"
+      | ".py"
+      | ".js"
+      | ".mjs"
+      | ".cjs"
+      | ".sh"
+      | ".exe"
+      | ".com" => true
+      _ => false
+    }
+  } else {
+    match ext {
+      ".py" | ".js" | ".mjs" | ".cjs" | ".sh" => true
+      _ => false
+    }
   }
 }
 
@@ -622,10 +649,12 @@ fn script_validation_error(
   ext : String,
 ) -> String? {
   if !script_ext_supported(ext) {
-    return Some(
-      "不支持的脚本扩展名（支持 .cmd/.bat/.ps1/.py/.js/.mjs/.cjs/.sh/.exe/.com）: " +
-      rp,
-    )
+    let supported = if is_windows() {
+      ".cmd/.bat/.ps1/.py/.js/.mjs/.cjs/.sh/.exe/.com"
+    } else {
+      ".py/.js/.mjs/.cjs/.sh"
+    }
+    return Some("不支持的脚本扩展名（支持 \{supported}）: " + rp)
   }
   if !js_path_exists(rp) {
     return Some("脚本不存在: " + rp)
@@ -633,7 +662,7 @@ fn script_validation_error(
   if js_is_dir(rp) {
     return Some("路径是目录而不是脚本: " + rp)
   }
-  if ext == ".cmd" || ext == ".bat" {
+  if is_windows() && (ext == ".cmd" || ext == ".bat") {
     if cmd_unsafe_char_in(rp) {
       return Some(
         "运行 .cmd/.bat 时脚本路径不能包含 \" & | < > ^ % 或换行（复杂命令请用 run_command）",
@@ -658,56 +687,88 @@ fn script_command(
   ext : String,
 ) -> (String, Array[String]) {
   let argv : Array[String] = []
-  match ext {
-    ".cmd" | ".bat" => {
-      argv.push("/d")
-      argv.push("/c")
-      // `call` 放在 /c 后的第一个 token：避免 cmd /c 在首 token 带引号时
-      // 剥掉引号导致带空格的脚本路径被拆分；同时保留脚本退出码。
-      argv.push("call")
-      argv.push(rp)
-      for a in script_args {
-        argv.push(a)
+  if is_windows() {
+    match ext {
+      ".cmd" | ".bat" => {
+        argv.push("/d")
+        argv.push("/c")
+        // `call` 放在 /c 后的第一个 token：避免 cmd /c 在首 token 带引号时
+        // 剥掉引号导致带空格的脚本路径被拆分；同时保留脚本退出码。
+        argv.push("call")
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("cmd", argv)
       }
-      ("cmd", argv)
+      ".ps1" => {
+        argv.push("-NoProfile")
+        argv.push("-ExecutionPolicy")
+        argv.push("Bypass")
+        argv.push("-File")
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("powershell", argv)
+      }
+      ".py" => {
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("python", argv)
+      }
+      ".js" | ".mjs" | ".cjs" => {
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("node", argv)
+      }
+      ".sh" => {
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("bash", argv)
+      }
+      _ => {
+        for a in script_args {
+          argv.push(a)
+        }
+        (rp, argv)
+      }
     }
-    ".ps1" => {
-      argv.push("-NoProfile")
-      argv.push("-ExecutionPolicy")
-      argv.push("Bypass")
-      argv.push("-File")
-      argv.push(rp)
-      for a in script_args {
-        argv.push(a)
+  } else {
+    match ext {
+      ".py" => {
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("python3", argv)
       }
-      ("powershell", argv)
-    }
-    ".py" => {
-      argv.push(rp)
-      for a in script_args {
-        argv.push(a)
+      ".js" | ".mjs" | ".cjs" => {
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("node", argv)
       }
-      ("python", argv)
-    }
-    ".js" | ".mjs" | ".cjs" => {
-      argv.push(rp)
-      for a in script_args {
-        argv.push(a)
+      ".sh" => {
+        argv.push(rp)
+        for a in script_args {
+          argv.push(a)
+        }
+        ("bash", argv)
       }
-      ("node", argv)
-    }
-    ".sh" => {
-      argv.push(rp)
-      for a in script_args {
-        argv.push(a)
+      _ => {
+        for a in script_args {
+          argv.push(a)
+        }
+        (rp, argv)
       }
-      ("bash", argv)
-    }
-    _ => {
-      for a in script_args {
-        argv.push(a)
-      }
-      (rp, argv)
     }
   }
 }
@@ -1175,6 +1236,50 @@ fn ps_quote(s : String) -> String {
 /// 读取 Office 文档文本（.docx/.xlsx/.pptx）：PowerShell -EncodedCommand
 /// 一次性解压提取（UTF-16LE base64 传脚本，无引号转义问题）；输出 50KB 截断。
 async fn read_office_document_impl(path : String, cwd : String) -> String {
+  let out = if !is_windows() {
+    let py = #|import sys,zipfile,re,html,os
+    #|p=sys.argv[1]
+    #|ext=os.path.splitext(p)[1].lower()
+    #|try:
+    #|  z=zipfile.ZipFile(p)
+    #|  out=[]
+    #|  if ext==".docx":
+    #|    try: xml=z.read("word/document.xml").decode("utf-8","replace")
+    #|    except KeyError:
+    #|      print("ERROR: 文档缺少 word/document.xml"); sys.exit(0)
+    #|    for para in xml.split("</w:p>"):
+    #|      out.append(html.unescape(re.sub(r"<[^>]+>","",para)))
+    #|    out="\n".join(out)
+    #|  elif ext==".pptx":
+    #|    names=sorted([n for n in z.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml")])
+    #|    parts=[]
+    #|    for n in names:
+    #|      xml=z.read(n).decode("utf-8","replace")
+    #|      parts.append(" ".join(html.unescape(m) for m in re.findall(r"<a:t>(.*?)</a:t>",xml,re.S)))
+    #|    out="\n".join(parts)
+    #|  elif ext==".xlsx":
+    #|    parts=[]
+    #|    for n in z.namelist():
+    #|      if n=="xl/sharedStrings.xml" or (n.startswith("xl/worksheets/sheet") and n.endswith(".xml")):
+    #|        xml=z.read(n).decode("utf-8","replace")
+    #|        for m in re.findall(r"<t[^>]*>(.*?)</t>",xml,re.S): parts.append(html.unescape(m))
+    #|    out="\n".join(parts)
+    #|  else:
+    #|    print("ERROR: 不支持的 Office 格式（仅 .docx/.xlsx/.pptx）"); sys.exit(0)
+    #|  z.close()
+    #|  if not out.strip(): out="（文档中没有可提取的文本）"
+    #|  if len(out)>50000: out=out[:50000]+"…（截断）"
+    #|  print(out)
+    #|except Exception as e:
+    #|  print("ERROR: "+str(e))
+    let b64 = @base64.encode(@utf8.encode(py).exact_view())
+    let sh = "python3 -c 'import base64;" +
+      "exec(base64.b64decode(\"" +
+      b64 +
+      "\"))' " +
+      sh_quote_arg(path)
+    async_run_command(sh, cwd)
+  } else {
   let head = #|$ProgressPreference='SilentlyContinue'
   #|$ErrorActionPreference='Stop'
   #|try { Add-Type -AssemblyName System.IO.Compression.FileSystem } catch {}
@@ -1224,7 +1329,8 @@ async fn read_office_document_impl(path : String, cwd : String) -> String {
   let script = head.replace(old="<PATH>", new=escaped)
   let utf16_bytes = @utf16.encode(script)
   let b64 = @base64.encode(utf16_bytes.exact_view())
-  let out = async_run_command("powershell -NoProfile -EncodedCommand " + b64, cwd)
+  async_run_command("powershell -NoProfile -EncodedCommand " + b64, cwd)
+  }
   let cut = if out.length() > 50002 { 50002 } else { out.length() }
   let trimmed = if out.length() > 50002 {
     substr_by_code(out, 0, cut) + "…"
@@ -1278,7 +1384,8 @@ fn decode_console(b : Bytes) -> String {
   if lossy != "" && lossy.contains("\u{FFFD}") == false {
     return lossy
   }
-  gbk_decode(b)
+  let gbk = gbk_decode(b)
+  if gbk != "" { gbk } else { lossy }
 }
 
 fn gbk_decode(b : Bytes) -> String {
@@ -1286,16 +1393,13 @@ fn gbk_decode(b : Bytes) -> String {
   if src.length() == 0 {
     return ""
   }
-  let probe : FixedArray[Byte] = FixedArray::make(2, b'\x00')
-  let wlen = c_mb_to_wide(936, 0, src, src.length(), probe, 0)
-  if wlen <= 0 {
+  let cap = src.length() * 3 + 16
+  let out : FixedArray[Byte] = FixedArray::make(cap, b'\x00')
+  let n = c_gbk_decode(src, src.length(), out, cap)
+  if n <= 0 {
     return bytes_to_string(b)
   }
-  let wide : FixedArray[Byte] = FixedArray::make(wlen * 2, b'\x00')
-  let _ = c_mb_to_wide(936, 0, src, src.length(), wide, wlen * 2)
-  try @utf16.decode(bytes_from_prefix(wide, wlen * 2).exact_view(), endianness=@utf16.Little) catch {
-    _ => bytes_to_string(b)
-  }
+  bytes_to_string(bytes_from_prefix(out, n))
 }
 
 /// Pull one string field out of a JSON object.

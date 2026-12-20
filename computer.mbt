@@ -339,6 +339,19 @@ fn computer_build_script(call : ToolCall) -> String {
 ///|
 /// 异步执行 computer-use 工具（desktop 路径）。
 async fn computer_execute_async(call : ToolCall, cwd : String) -> String raise {
+  if !is_windows() {
+    let script = computer_linux_command(call)
+    if script == "" {
+      return "ERROR: 未知 computer 工具 " + call.name
+    }
+    log_append("computer-use(linux): \{call.name}")
+    let out = async_run_command(script, cwd)
+    if call.name == "computer_screenshot" && !out.has_prefix("ERROR") && out.trim() != "" {
+      "截图已保存到: " + out.trim().to_owned() + "（可用附件/read 方式查看）"
+    } else {
+      out
+    }
+  } else {
   let script = computer_build_script(call)
   if script == "" {
     return "ERROR: 未知 computer 工具 " + call.name
@@ -356,11 +369,25 @@ async fn computer_execute_async(call : ToolCall, cwd : String) -> String raise {
   } else {
     trimmed
   }
+  }
 }
 
 ///|
 /// 同步执行 computer-use 工具（CLI 路径）。
 fn computer_execute_sync(call : ToolCall, cwd : String) -> String {
+  if !is_windows() {
+    let script = computer_linux_command(call)
+    if script == "" {
+      return "ERROR: 未知 computer 工具 " + call.name
+    }
+    log_append("computer-use(linux,sync): \{call.name}")
+    let out = js_run_command_in(script, cwd)
+    if call.name == "computer_screenshot" && !out.has_prefix("ERROR") && out.trim() != "" {
+      "截图已保存到: " + out.trim().to_owned() + "（可用附件/read 方式查看）"
+    } else {
+      out
+    }
+  } else {
   let script = computer_build_script(call)
   if script == "" {
     return "ERROR: 未知 computer 工具 " + call.name
@@ -371,6 +398,140 @@ fn computer_execute_sync(call : ToolCall, cwd : String) -> String {
     "截图已保存到: " + out.trim().to_owned() + "（可用附件/read 方式查看）"
   } else {
     out
+  }
+  }
+}
+
+///|
+/// 生成 Linux（X11）computer-use 的 shell 命令；缺少 xdotool/截图工具时返回明确错误。
+fn computer_linux_command(call : ToolCall) -> String {
+  let args = parse_args(call.arguments)
+  let need_xdotool = "command -v xdotool >/dev/null 2>&1 || { echo 'ERROR: Linux 下需要安装 xdotool'; exit 0; }; "
+  match call.name {
+    "computer_screenshot" => {
+      let path = native_tmp_file("mooncoder-shot-", ".png")
+      "p=" + sh_quote_arg(path) +
+      "; if command -v import >/dev/null 2>&1; then import -window root \"$p\" >/dev/null 2>&1 && echo \"$p\" || echo 'ERROR: 截屏失败'; elif command -v gnome-screenshot >/dev/null 2>&1; then gnome-screenshot -f \"$p\" >/dev/null 2>&1 && echo \"$p\" || echo 'ERROR: 截屏失败'; elif command -v scrot >/dev/null 2>&1; then scrot -o \"$p\" >/dev/null 2>&1 && echo \"$p\" || echo 'ERROR: 截屏失败'; elif command -v grim >/dev/null 2>&1; then grim \"$p\" >/dev/null 2>&1 && echo \"$p\" || echo 'ERROR: 截屏失败'; else echo 'ERROR: 未找到截图工具（import/gnome-screenshot/scrot/grim）'; fi"
+    }
+    "computer_click" => {
+      let x = computer_int_arg(args, "x", 0)
+      let y = computer_int_arg(args, "y", 0)
+      let btn = match string_arg(args, "button") {
+        Some(b) => if b == "right" { 3 } else if b == "middle" { 2 } else { 1 }
+        None => 1
+      }
+      let dbl = computer_bool_arg(args, "double", false)
+      let repeat = if dbl { " --repeat 2 --delay 80" } else { "" }
+      need_xdotool +
+      "xdotool mousemove " +
+      x.to_string() +
+      " " +
+      y.to_string() +
+      " click" +
+      repeat +
+      " " +
+      btn.to_string() +
+      " && echo 'OK: clicked'"
+    }
+    "computer_move" => {
+      let x = computer_int_arg(args, "x", 0)
+      let y = computer_int_arg(args, "y", 0)
+      need_xdotool +
+      "xdotool mousemove " +
+      x.to_string() +
+      " " +
+      y.to_string() +
+      " && echo 'OK: moved'"
+    }
+    "computer_type" => {
+      let text = match string_arg(args, "text") {
+        Some(t) => t
+        None => ""
+      }
+      need_xdotool + "xdotool type --clearmodifiers --delay 12 " + sh_quote_arg(text) + " && echo 'OK: typed'"
+    }
+    "computer_key" => {
+      let key = match string_arg(args, "key") {
+        Some(k) => k
+        None => ""
+      }
+      let parts : Array[String] = []
+      for p in key.trim().to_lower().split("+") {
+        let s = p.to_owned().trim().to_owned()
+        let mapped = match s {
+          "esc" => "Escape"
+          "enter" | "return" => "Return"
+          "tab" => "Tab"
+          "space" => "space"
+          "backspace" => "BackSpace"
+          "delete" | "del" => "Delete"
+          "up" => "Up"
+          "down" => "Down"
+          "left" => "Left"
+          "right" => "Right"
+          "home" => "Home"
+          "end" => "End"
+          "pgup" | "pageup" => "Prior"
+          "pgdn" | "pagedown" => "Next"
+          "win" => "Super_L"
+          "alt" => "Alt_L"
+          "ctrl" | "control" => "Control_L"
+          "shift" => "Shift_L"
+          other => other
+        }
+        parts.push(mapped)
+      }
+      let combo_sb = StringBuilder()
+      for i, s in parts {
+        if i > 0 {
+          combo_sb.write_char('+')
+        }
+        combo_sb.write_string(s)
+      }
+      let combo = combo_sb.to_string()
+      need_xdotool + "xdotool key --clearmodifiers " + sh_quote_arg(combo) + " && echo 'OK: key'"
+    }
+    "computer_scroll" => {
+      let has_pos = match (string_arg(args, "x"), string_arg(args, "y")) {
+        (Some(_), Some(_)) => true
+        _ => false
+      }
+      let amount = computer_int_arg(args, "amount", 3)
+      let btn = if amount >= 0 { 4 } else { 5 }
+      let n = if amount == 0 { 1 } else if amount < 0 { -amount } else { amount }
+      let mv = if has_pos {
+        "xdotool mousemove " +
+        computer_int_arg(args, "x", 0).to_string() +
+        " " +
+        computer_int_arg(args, "y", 0).to_string() +
+        " && "
+      } else {
+        ""
+      }
+      need_xdotool +
+      mv +
+      "xdotool click --repeat " +
+      n.to_string() +
+      " " +
+      btn.to_string() +
+      " && echo 'OK: scrolled'"
+    }
+    "computer_windows" =>
+      need_xdotool +
+      "xdotool search --onlyvisible --name '.*' 2>/dev/null | while read w; do xdotool getwindowname \"$w\" 2>/dev/null; done | awk 'NF && !seen[$0]++'"
+    "computer_focus" => {
+      let title = match string_arg(args, "title") {
+        Some(t) => t
+        None => ""
+      }
+      need_xdotool +
+      "w=$(xdotool search --onlyvisible --name " +
+      sh_quote_arg(title) +
+      " 2>/dev/null | head -n1); if [ -z \"$w\" ]; then echo " +
+      sh_quote_arg("ERROR: 未找到标题包含 " + title + " 的窗口") +
+      "; else xdotool windowactivate --sync \"$w\" 2>/dev/null || xdotool windowactivate \"$w\" 2>/dev/null; echo 'OK: focused window'; fi"
+    }
+    _ => ""
   }
 }
 
@@ -529,6 +690,39 @@ fn system_environment_script(query : String, search_paths : Array[String]) -> St
 }
 
 ///|
+/// Linux 系统环境只读检测命令（uname、os-release、PATH 命令、已安装软件包、常见目录文件）。
+fn system_environment_linux_script(
+  query : String,
+  search_paths : Array[String],
+) -> String {
+  let roots_sb = StringBuilder()
+  roots_sb.write_string("\"$HOME/Desktop\" \"$HOME/Downloads\"")
+  let n = if search_paths.length() > 4 { 4 } else { search_paths.length() }
+  for i in 0..<n {
+    roots_sb.write_char(' ')
+    roots_sb.write_string(sh_quote_arg(search_paths[i]))
+  }
+  let tmpl = #|q=<QUERY>
+  #|flt() { if [ -n "$q" ]; then grep -iF -- "$q" || true; else cat; fi; }
+  #|echo "OS: $(uname -srm)"
+  #|if [ -r /etc/os-release ]; then . /etc/os-release; echo "Distro: $PRETTY_NAME"; fi
+  #|echo "Computer: $(hostname) | User: $(id -un)"
+  #|[ -n "$q" ] && echo "Filter: $q"
+  #|echo ""
+  #|echo "Installed software:"
+  #|if command -v rpm >/dev/null 2>&1; then rpm -qa --qf '%{NAME} %{VERSION}\n' 2>/dev/null | sort; elif command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='${Package} ${Version}\n' 2>/dev/null | sort; fi | flt | head -n 150
+  #|echo ""
+  #|echo "PATH commands:"
+  #|echo "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -d "$d" ] && find "$d" -maxdepth 1 -type f -perm -u+x -printf '%f\n' 2>/dev/null; done | sort -u | flt | head -n 200
+  #|echo ""
+  #|echo "Portable/standalone executables and shortcuts:"
+  #|for r in <ROOTS>; do if [ -d "$r" ]; then find "$r" -maxdepth 3 -type f \( -perm -u+x -o -name '*.desktop' -o -name '*.AppImage' \) 2>/dev/null; fi; done | sort -u | flt | head -n 120
+  tmpl
+    .replace(old="<QUERY>", new=sh_quote_arg(query))
+    .replace(old="<ROOTS>", new=roots_sb.to_string())
+}
+
+///|
 /// 截断 system_environment 输出，避免占用过多上下文。
 fn system_environment_clip(out : String) -> String {
   if out.length() > 24000 {
@@ -545,6 +739,11 @@ fn system_environment_sync(
   query : String,
   search_paths : Array[String],
 ) -> String {
+  if !is_windows() {
+    return system_environment_clip(
+      js_run_command_in(system_environment_linux_script(query, search_paths), cwd),
+    )
+  }
   let script = system_environment_script(query, search_paths)
   system_environment_clip(computer_run_sync(script, cwd))
 }
@@ -556,6 +755,11 @@ async fn system_environment_async(
   query : String,
   search_paths : Array[String],
 ) -> String raise {
+  if !is_windows() {
+    return system_environment_clip(
+      async_run_command(system_environment_linux_script(query, search_paths), cwd),
+    )
+  }
   let script = system_environment_script(query, search_paths)
   system_environment_clip(computer_run_async(script, cwd))
 }

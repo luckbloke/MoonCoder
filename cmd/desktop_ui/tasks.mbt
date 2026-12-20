@@ -4,7 +4,7 @@
 
 ///|
 /// 单条自动化任务。status: 0 已开启 / 1 已暂停 / 2 已结束。
-struct AutomTask {
+priv struct AutomTask {
   id : Int
   name : String
   content : String
@@ -25,7 +25,7 @@ struct AutomTask {
 
 ///|
 /// 「手动创建」表单草稿。field: -1 无 / 0 名称 / 1 内容 / 2 日期 / 3 时间。
-struct AutomDraft {
+priv struct AutomDraft {
   edit_id : Int // -1 新建 / >=0 正在编辑的任务 id
   name : String
   content : String
@@ -42,7 +42,7 @@ struct AutomDraft {
 
 ///|
 fn desktop_tasks_path(exe_dir : String) -> String {
-  exe_dir + "\\mooncoder-tasks.json"
+  desktop_join_path(exe_dir, "mooncoder-tasks.json")
 }
 
 ///|

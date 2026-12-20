@@ -7,10 +7,10 @@
 ///|
 #borrow(cmdline, cwd, out_path, err_path)
 extern "C" fn c_bg_spawn(
-  cmdline : FixedArray[Byte],
-  cwd : FixedArray[Byte],
-  out_path : FixedArray[Byte],
-  err_path : FixedArray[Byte],
+  cmdline : Bytes,
+  cwd : Bytes,
+  out_path : Bytes,
+  err_path : Bytes,
 ) -> Int64 = "mc_bg_spawn"
 
 ///|
@@ -59,13 +59,14 @@ let g_job_seq : Ref[Int] = Ref(0)
 ///|
 fn job_dir_for(cwd : String) -> String {
   if cwd != "" {
-    let d = cwd + "\\.mooncoder\\jobs"
+    let d = join_path(join_path(cwd, ".mooncoder"), "jobs")
     ensure_dir(d)
     d
   } else {
     let tmp = js_env_get("TEMP")
+    let tmp = if tmp == "" { js_env_get("TMPDIR") } else { tmp }
     let base = if tmp == "" { "." } else { tmp }
-    let d = base + "\\mooncoder-jobs"
+    let d = join_path(base, "mooncoder-jobs")
     ensure_dir(d)
     d
   }
@@ -93,18 +94,18 @@ fn start_job_process(
   g_job_seq.val += 1
   let seq = g_job_seq.val
   let id = "job-" + seq.to_string()
-  let out_path = dir + "\\" + id + "-stdout.log"
-  let err_path = dir + "\\" + id + "-stderr.log"
-  let cwd_wide = utf8_path_to_wide(workdir)
+  let out_path = join_path(dir, id + "-stdout.log")
+  let err_path = join_path(dir, id + "-stderr.log")
   let slot = c_bg_spawn(
-    utf16_cstr(cmdline),
-    cwd_wide,
-    utf8_path_to_wide(out_path),
-    utf8_path_to_wide(err_path),
+    cstr(cmdline),
+    cstr(workdir),
+    cstr(out_path),
+    cstr(err_path),
   )
   if slot <= 0L {
     let code = (-slot).to_int()
-    return "ERROR: 启动后台作业失败（Win32 错误 \{code}）"
+    let kind = if is_windows() { "Win32 错误 " } else { "errno " }
+    return "ERROR: 启动后台作业失败（\{kind}\{code}）"
   }
   let pid = c_bg_pid(slot)
   let job = Job::{
@@ -169,14 +170,18 @@ pub fn job_started_message(id : String, label : String) -> String {
 }
 
 ///|
-/// 以 shell（cmd.exe）启动后台命令。
+/// 以系统 shell（Windows: cmd.exe；POSIX: /bin/sh）启动后台命令。
 pub fn start_background_shell(
   command : String,
   cwd : String,
   timeout_ms : Int,
 ) -> String {
   let wd = job_cwd(cwd)
-  let cmdline = "cmd /d /c chcp 65001 >nul & " + command
+  let cmdline = if is_windows() {
+    "cmd /d /c chcp 65001 >nul & " + command
+  } else {
+    command
+  }
   start_job_process(command, cmdline, wd, timeout_ms)
 }
 
@@ -190,7 +195,11 @@ pub fn start_background_program(
   timeout_ms : Int,
 ) -> String {
   let wd = job_cwd(cwd)
-  let cmdline = build_win_cmdline(program, args)
+  let cmdline = if is_windows() {
+    build_win_cmdline(program, args)
+  } else {
+    build_posix_cmdline(program, args)
+  }
   start_job_process(label, cmdline, wd, timeout_ms)
 }
 

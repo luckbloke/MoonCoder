@@ -11,7 +11,7 @@
 // turn and the answer is sent back to the originating conversation.
 
 ///|
-struct IntegrationsState {
+priv struct IntegrationsState {
   generation : Int
   signature : String
   runtimes : Map[String, @clients.IntegrationInstance]
@@ -287,7 +287,7 @@ async fn desktop_integration_handle(
     msg.conversation_id +
     "】\n" +
     msg.text
-  @mooncoder.log_append(
+  @mooncoder.log_debug(
     "集成消息: platform=\{msg.platform} from=\{msg.sender_id} conv=\{msg.conversation_id} len=\{msg.text.length()}",
   )
   // ---- 可选镜像：会话创建 / 消息追加全部交给 UI 线程 ----

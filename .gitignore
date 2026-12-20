@@ -23,3 +23,7 @@ zai_key.txt
 # 会话数据（用户数据不入库）
 mooncoder-sessions.json
 mooncoder-ui.json
+
+# 打包产物（最终可执行程序）
+dist-linux/
+dist-win/

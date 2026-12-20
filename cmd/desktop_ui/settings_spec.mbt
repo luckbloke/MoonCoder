@@ -11,7 +11,7 @@
 
 ///|
 /// 设置控件类型。
-enum SettingKind {
+priv enum SettingKind {
   /// 开关（点击整行切换）
   Toggle
   /// 步进器：− 当前值 ＋
@@ -22,7 +22,7 @@ enum SettingKind {
 
 ///|
 /// 一个设置项。
-struct SettingSpec {
+priv struct SettingSpec {
   key : String // UI 命中键，同时是 JSON 里的键
   label : String
   desc : String
@@ -540,6 +540,17 @@ pub fn desktop_pref_specs() -> Array[PrefSpec] {
         match pref_str(j) {
           Some(s) => { ..p, workdir: s }
           _ => p
+        }
+      },
+    },
+    {
+      section: "",
+      key: "debug_log",
+      encode: fn(p) { pref_json_bool(p.debug_log) },
+      apply: fn(p, j) {
+        match pref_bool(j) {
+          Some(b) => { ..p, debug_log: b }
+          None => p
         }
       },
     },

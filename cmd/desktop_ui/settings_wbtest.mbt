@@ -135,6 +135,7 @@ fn settings_test_prefs() -> UiPrefs {
     integration_values: Map([]),
     permission_mode: "workspace",
     context: desktop_context_defaults(),
+    debug_log: false,
   }
 }
 
@@ -192,6 +193,22 @@ test "ui.json 表：四个分区写读往返后字段全部一致" {
   assert_eq(back.permission_rules.length(), 1)
   assert_eq(back.plugin_disabled.length(), 1)
   assert_eq(back.models.length(), 3)
+  assert_eq(back.debug_log, p.debug_log)
+}
+
+///|
+test "ui.json 表：调试日志开关写读往返（默认关闭，可开启）" {
+  let on = { ..settings_test_prefs(), debug_log: true }
+  let json_on = settings_test_json(on)
+  assert_true(json_on.contains("\"debug_log\":true"))
+  assert_true(settings_test_apply(settings_test_prefs(), json_on).debug_log)
+  let off = { ..settings_test_prefs(), debug_log: false }
+  let json_off = settings_test_json(off)
+  assert_true(json_off.contains("\"debug_log\":false"))
+  assert_true(!settings_test_apply(on, json_off).debug_log)
+  // 缺字段 / 脏值保持原值（与其它表项一致）
+  assert_true(settings_test_apply(on, "{}").debug_log)
+  assert_true(settings_test_apply(off, "{\"debug_log\":\"yes\"}").debug_log == false)
 }
 
 ///|

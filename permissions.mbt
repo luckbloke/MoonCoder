@@ -369,13 +369,27 @@ fn scan_command_text(cmd : String) -> Array[String] {
 
 ///|
 fn perm_pattern_lower(pattern : String) -> String {
-  let p = perm_trim(pattern).replace(old="/", new="\\")
-  perm_lower(p)
+  let p = if is_windows() {
+    perm_trim(pattern).replace(old="/", new="\\")
+  } else {
+    perm_trim(pattern)
+  }
+  if is_windows() { perm_lower(p) } else { p }
+}
+
+///|
+fn norm_path_key(p : String) -> String {
+  let n = norm_path(p)
+  if is_windows() { perm_lower(n) } else { n }
 }
 
 ///|
 fn cmd_prefix_match(segment : String, pattern : String) -> Bool {
-  let seg = perm_lower(perm_trim(segment).replace(old="/", new="\\"))
+  let seg = if is_windows() {
+    perm_lower(perm_trim(segment).replace(old="/", new="\\"))
+  } else {
+    perm_trim(segment)
+  }
   let pat = perm_pattern_lower(pattern)
   if pat == "*" || pat == "" {
     return true
@@ -402,15 +416,16 @@ fn path_prefix_match(candidate : String, pattern : String, cwd : String) -> Bool
     return cwd != "" && !path_within_root(cwd, candidate)
   }
   let pat_resolved = resolve_tool_path_in(pat_raw, cwd)
-  let c = perm_lower(norm_path(candidate))
-  let p = perm_lower(norm_path(pat_resolved))
+  let c = norm_path_key(candidate)
+  let p = norm_path_key(pat_resolved)
   if c == p {
     return true
   }
-  if p.has_suffix("\\") {
+  let sep = if is_windows() { "\\" } else { "/" }
+  if p.has_suffix("\\") || p.has_suffix("/") {
     c.has_prefix(p)
   } else {
-    c.has_prefix(p + "\\")
+    c.has_prefix(p + sep)
   }
 }
 
@@ -621,20 +636,20 @@ pub fn load_permission_rules_for_dirs(
   let user : Array[PermissionRule] = []
   if workdir != "" {
     for r in load_permission_rules_file(
-      workdir + "\\.mooncoder\\permissions.json",
+      join_path(join_path(workdir, ".mooncoder"), "permissions.json"),
     ) {
       user.push(r)
     }
   }
   if exe_dir != "" {
-    for r in load_permission_rules_file(exe_dir + "\\permissions.json") {
+    for r in load_permission_rules_file(join_path(exe_dir, "permissions.json")) {
       user.push(r)
     }
   }
   let policy : Array[PermissionRule] = []
   if exe_dir != "" {
     for r in load_permission_rules_file(
-      exe_dir + "\\mooncoder-policies.json",
+      join_path(exe_dir, "mooncoder-policies.json"),
       is_policy=true,
     ) {
       policy.push(r)
@@ -642,7 +657,7 @@ pub fn load_permission_rules_for_dirs(
   }
   if workdir != "" {
     for r in load_permission_rules_file(
-      workdir + "\\.mooncoder\\policies.json",
+      join_path(join_path(workdir, ".mooncoder"), "policies.json"),
       is_policy=true,
     ) {
       policy.push(r)

@@ -104,7 +104,7 @@ pub async fn native_http_post_stream(
     headers~,
   )
   conn.text.write_string(stream_body)
-  log_append("stream 请求体 \{stream_body.length()} 字符")
+  log_debug("stream 请求体 \{stream_body.length()} 字符")
   let header = conn.end_request()
   log_append("stream 连接建立, HTTP \{header.code}")
   if header.code != 200 {
@@ -152,7 +152,7 @@ pub async fn native_http_post_stream(
       Some(l) => {
         line_count = line_count + 1
         if line_count == 1 || line_count % 50 == 0 {
-          log_append("stream 行 \{line_count}")
+          log_debug("stream 行 \{line_count}")
         }
         let l = l.trim().to_owned()
         if l == "" || l.has_prefix(":") {
@@ -164,16 +164,16 @@ l[5:].to_owned().trim().to_owned()
           continue
         }
         if payload == "[DONE]" {
-          log_append("stream 收到 [DONE]")
+          log_debug("stream 收到 [DONE]")
           break
         }
         if payload.contains("tool_calls") || payload.contains("finish_reason") {
-          log_append("stream raw delta \{payload.length()} 字符")
+          log_debug("stream raw delta \{payload.length()} 字符")
         }
         // 诊断：MOONCODER_DEBUG=2 时才逐行记录 SSE 片段（高频写入，默认关闭）。
         if sse_debug {
           let pcut = if payload.length() > 300 { 300 } else { payload.length() }
-          log_append("SSE: " + payload[0:pcut].to_owned())
+          log_debug("SSE: " + payload[0:pcut].to_owned())
         }
         let parsed = parse_json_or(payload)
         match parsed {
@@ -197,7 +197,7 @@ l[5:].to_owned().trim().to_owned()
                   Some(@json.String(s)) if s != "" => {
                     if !saw_reasoning {
                       saw_reasoning = true
-                      log_append("stream 首个 reasoning delta")
+                      log_debug("stream 首个 reasoning delta")
                     }
                     on_reasoning(s)
                   }
@@ -207,7 +207,7 @@ l[5:].to_owned().trim().to_owned()
                   Some(@json.String(s)) if s != "" => {
                     if !saw_content {
                       saw_content = true
-                      log_append("stream 首个 content delta")
+                      log_debug("stream 首个 content delta")
                     }
                     on_delta(s)
                     content.write_string(s)
@@ -244,7 +244,7 @@ l[5:].to_owned().trim().to_owned()
                           }
                           if !slot.stream_started {
                             slot.stream_started = true
-                            log_append("stream 工具调用开始 (slot \{tools.length() - 1})")
+                            log_debug("stream 工具调用开始 (slot \{tools.length() - 1})")
                           }
                           match o.get("function") {
                             Some(@json.Object(f)) => {
@@ -275,7 +275,7 @@ l[5:].to_owned().trim().to_owned()
                   @json.Object(c) =>
                     match c.get("finish_reason") {
                       Some(@json.String(fr)) => {
-                        log_append("stream finish_reason=\{fr}")
+                        log_debug("stream finish_reason=\{fr}")
                         done = true
                       }
                       _ => ()
@@ -290,7 +290,7 @@ l[5:].to_owned().trim().to_owned()
       }
       // stream closed by the server
       None => {
-        log_append("stream 服务器关闭连接, 共 \{line_count} 行")
+        log_debug("stream 服务器关闭连接, 共 \{line_count} 行")
         done = true
       }
     }
@@ -332,6 +332,6 @@ l[5:].to_owned().trim().to_owned()
   }
   buf.write_string("}") // 外层对象闭合
   let synth = buf.to_string()
-  log_append("stream 合成响应 \{synth.length()} 字符")
+  log_debug("stream 合成响应 \{synth.length()} 字符")
   synth
 }

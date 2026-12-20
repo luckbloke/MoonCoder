@@ -3,26 +3,25 @@
 // In service mode the main thread has nothing else to do — blocking is fine.
 // JSON-RPC routing matches mcp_stdio.mbt; chat runs via the sync curl transport.
 
-#borrow(data)
-extern "C" fn wsa_startup(version : UInt16, data : FixedArray[Byte]) -> Int = "WSAStartup"
+extern "C" fn wsa_startup() -> Int = "mc_ws_startup"
 
-extern "C" fn c_ws_socket(af : Int, kind : Int, proto : Int) -> Int64 = "socket"
+extern "C" fn c_ws_socket(af : Int, kind : Int, proto : Int) -> Int64 = "mc_ws_socket"
 
 #borrow(addr)
-extern "C" fn c_bind(s : Int64, addr : FixedArray[Byte], len : Int) -> Int = "bind"
+extern "C" fn c_bind(s : Int64, addr : FixedArray[Byte], len : Int) -> Int = "mc_ws_bind"
 
-extern "C" fn c_listen(s : Int64, backlog : Int) -> Int = "listen"
+extern "C" fn c_listen(s : Int64, backlog : Int) -> Int = "mc_ws_listen"
 
 #borrow(addr, len)
-extern "C" fn c_accept(s : Int64, addr : FixedArray[Byte], len : FixedArray[Byte]) -> Int64 = "accept"
+extern "C" fn c_accept(s : Int64, addr : FixedArray[Byte], len : FixedArray[Byte]) -> Int64 = "mc_ws_accept"
 
 #borrow(buf)
-extern "C" fn c_recv(s : Int64, buf : FixedArray[Byte], len : Int, flags : Int) -> Int = "recv"
+extern "C" fn c_recv(s : Int64, buf : FixedArray[Byte], len : Int, flags : Int) -> Int = "mc_ws_recv"
 
 #borrow(buf)
-extern "C" fn c_send(s : Int64, buf : FixedArray[Byte], len : Int, flags : Int) -> Int = "send"
+extern "C" fn c_send(s : Int64, buf : FixedArray[Byte], len : Int, flags : Int) -> Int = "mc_ws_send"
 
-extern "C" fn c_closesocket(s : Int64) -> Int = "closesocket"
+extern "C" fn c_closesocket(s : Int64) -> Int = "mc_ws_close"
 
 /// Sync JSON-RPC routing (mirrors mcp_stdio.mbt's dispatcher).
 fn handle_json_rpc_sync(cfg : Config, body : String) -> String {
@@ -204,9 +203,7 @@ fn ws_handle_conn(cfg : Config, conn : Int64, token : String) -> Unit {
 
 /// Blocking sync winsock HTTP/MCP service. Never returns under normal use.
 pub fn serve_sync(cfg : Config, port : Int) -> Unit {
-  let wsa_data : FixedArray[Byte] = FixedArray::make(400, b'\x00')
-  let version : UInt16 = 514
-  let _ = wsa_startup(version, wsa_data)
+  let _ = wsa_startup()
   let sock = c_ws_socket(2, 1, 0) // AF_INET, SOCK_STREAM, IPPROTO_TCP
   if sock == -1L {
     println("service: socket 创建失败")

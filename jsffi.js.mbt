@@ -196,8 +196,28 @@ pub fn js_shell_open(path : String) -> Unit {
 
 ///|
 pub fn log_append(line : String) -> Unit {
-  let stamped = "[\{js_now_ms().to_int()}] \{line}\n"
+  let stamped = "[\{js_now_ms().to_int()}] [INFO] \{line}\n"
   let old = js_read_file("D:\\mooncoder\\temp\\desktop-dbg.log")
   let merged = if old.has_prefix("ERROR") { stamped } else { old + stamped }
   js_write_file("D:\\mooncoder\\temp\\desktop-dbg.log", merged)
+}
+
+///|
+pub fn log_info(line : String) -> Unit {
+  log_append(line)
+}
+
+///|
+pub fn log_set_debug(_on : Bool) -> Unit {
+  ()
+}
+
+///|
+pub fn log_debug_enabled() -> Bool {
+  false
+}
+
+///|
+pub fn log_debug(_line : String) -> Unit {
+  ()
 }

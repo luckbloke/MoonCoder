@@ -1,8 +1,39 @@
-test "detect project kinds from marker files" {
-  let tmp = @mooncoder.js_env_get("TEMP")
-  let base = if tmp == "" { "D:\\mooncoder\\temp\\mooncoder-verify-test" } else { tmp + "\\mooncoder-verify-test" }
+///|
+fn verify_test_base(name : String) -> String {
+  let win = @mooncoder.is_windows()
+  let tmp = if win {
+    @mooncoder.js_env_get("TEMP")
+  } else {
+    let t = @mooncoder.js_env_get("TMPDIR")
+    if t == "" {
+      "/tmp"
+    } else {
+      t
+    }
+  }
+  let base = if tmp == "" {
+    if win {
+      "D:\\mooncoder\\temp\\" + name
+    } else {
+      "/tmp/" + name
+    }
+  } else if win {
+    tmp + "\\" + name
+  } else {
+    tmp + "/" + name
+  }
   @mooncoder.ensure_dir(base)
-  let mod = base + "\\moon.mod"
+  base
+}
+
+///|
+test "detect project kinds from marker files" {
+  let base = verify_test_base("mooncoder-verify-test")
+  let mod = if @mooncoder.is_windows() {
+    base + "\\moon.mod"
+  } else {
+    base + "/moon.mod"
+  }
   @mooncoder.js_write_file(mod, "name = \"demo\"\n")
   let plan = detect_project(base)
   println("kind=" + plan.kind() + " steps=" + plan.steps().length().to_string())
@@ -13,9 +44,7 @@ test "detect project kinds from marker files" {
 }
 
 test "unknown project has no steps" {
-  let tmp = @mooncoder.js_env_get("TEMP")
-  let base = if tmp == "" { "D:\\mooncoder\\temp\\mooncoder-empty" } else { tmp + "\\mooncoder-empty" }
-  @mooncoder.ensure_dir(base)
+  let base = verify_test_base("mooncoder-empty")
   let plan = detect_project(base)
   assert_eq(plan.has_steps(), false)
 }

@@ -1,0 +1,23 @@
+import {
+  "f4ah6o/gpui/x11" @x11,
+  "f4ah6o/gpui/text" @text,
+  "f4ah6o/gpui/text_layout" @text_layout,
+  "f4ah6o/gpui/platform/linux_text" @linux_text,
+  "mooncoder" @mooncoder,
+  "mooncoder/cmd/desktop_ui" @ui,
+}
+
+supported_targets = "native"
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "x11_icon.c" ],
+  link: {
+    "native": {
+      "cc": "../../scripts/linux/linux_text_cc.sh",
+      "stub-cc-flags": "-O2 -std=c11 -Wall -Wextra",
+      "cc-link-flags": "-lX11 -lEGL -lGLESv2 -lxkbcommon -lpthread -lm",
+    },
+  },
+)

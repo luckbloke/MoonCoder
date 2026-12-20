@@ -188,14 +188,14 @@ pub fn ui_json_path() -> String {
   let cwd = js_get_cwd()
   let cands : Array[String] = []
   if cwd != "" {
-    cands.push(cwd + "\\mooncoder-ui.json")
+    cands.push(join_path(cwd, "mooncoder-ui.json"))
   }
   if exe != "" && exe != "." {
-    cands.push(exe + "\\mooncoder-ui.json")
+    cands.push(join_path(exe, "mooncoder-ui.json"))
   }
   let up = parent_dir(exe)
   if up != "" {
-    cands.push(up + "\\mooncoder-ui.json")
+    cands.push(join_path(up, "mooncoder-ui.json"))
   }
   for p in cands {
     if js_path_exists(p) {
@@ -299,9 +299,9 @@ pub fn url_host(url : String) -> String {
 pub fn cli_prefs_path() -> String {
   let exe = exe_dir()
   if exe == "" || exe == "." {
-    js_get_cwd() + "\\mooncoder-cli.json"
+    join_path(js_get_cwd(), "mooncoder-cli.json")
   } else {
-    exe + "\\mooncoder-cli.json"
+    join_path(exe, "mooncoder-cli.json")
   }
 }
 

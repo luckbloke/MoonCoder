@@ -24,6 +24,7 @@ let summary_test_prefs : UiPrefs = {
   integration_values: Map([]),
   permission_mode: "workspace",
   context: desktop_context_defaults(),
+  debug_log: false,
 }
 
 ///|

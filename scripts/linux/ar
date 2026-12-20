@@ -1,0 +1,15 @@
+#!/bin/sh
+# Forward MoonBit's package archive step to the selected Linux ar tool.
+set -u
+set -f
+
+tool=${AR-ar}
+if [ -z "$tool" ]; then
+  printf '%s\n' "AR must name an archiver" >&2
+  exit 1
+fi
+if [ -f "$tool" ]; then
+  exec "$tool" "$@"
+else
+  exec $tool "$@"
+fi

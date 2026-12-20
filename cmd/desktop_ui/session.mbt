@@ -19,7 +19,7 @@ let g_sessions_path : Ref[String] = Ref("")
 let g_sessions_write_path : Ref[String] = Ref("")
 
 ///|
-struct Session {
+priv struct Session {
   mut title : String
   msgs : Array[ChatMsg]
   id : Int // 会话唯一标识（防御纵深：流式任务绑定发起时的会话 id）
@@ -287,7 +287,7 @@ fn desktop_save_sessions(sessions : Array[Session], active : Int) -> Unit {
 
 ///|
 /// 落盘消息影子：只记「已经写进文件的那部分」，用于算增量。
-struct PersistMsg {
+priv struct PersistMsg {
   mid : Int
   tlen : Int // 已落盘正文长度（UTF-16 单元，与 String::length 一致）
   rlen : Int // 已落盘思考过程长度
@@ -303,7 +303,7 @@ struct PersistMsg {
 }
 
 ///|
-struct PersistSession {
+priv struct PersistSession {
   fp : String // 元信息指纹（标题/工作区/摘要/父会话/集成键；`generating` 不落盘）
   msgs : Array[PersistMsg]
 }
@@ -917,7 +917,7 @@ fn desktop_parse_sessions(content : String) -> (Array[Session], Int) {
       _ => ()
     }
   }
-  @mooncoder.log_append(
+  @mooncoder.log_debug(
     "parse sessions: schema_version=\{schema_version} n=\{sessions.length()}",
   )
   (sessions, active)
@@ -1128,7 +1128,7 @@ fn desktop_apply_journal(
     }
   }
   if applied > 0 {
-    @mooncoder.log_append(
+    @mooncoder.log_debug(
       "replay journal: applied=\{applied} sessions=\{sessions.length()} active=\{active}",
     )
   }
@@ -1204,7 +1204,7 @@ fn desktop_load_sessions() -> (Array[Session], Int) {
 }
 
 ///|
-struct ChatMsg {
+priv struct ChatMsg {
   /// 会话内稳定的消息编号（审计 P1）。流式回调以前按数组下标写回，会话被
   /// 压缩（msgs 被重建）或消息被裁剪后下标就指向别的消息；改成 mid 寻址后
   /// 写不中就直接丢弃，永远不会写错位置。

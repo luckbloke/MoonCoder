@@ -37,18 +37,89 @@ moon build --target native --release cmd/cli
 一键发布（构建 + 桌面子系统/图标 + CLI 图标，推荐）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\package.ps1
 # 需要调试版时： -Profile debug
+# 调试时想保留 _build 复用增量编译： 加 -KeepBuild
 ```
 
-产物：
+产物（`dist-win\`，仓库内，已加入 `.gitignore`）：
 
-- `_build\native\<profile>\build\cmd\desktop\desktop.exe`（发布前由 `scripts\finalize-desktop.ps1` 去控制台窗口 + 嵌入图标）
-- `_build\native\<profile>\build\cmd\cli\cli.exe` → `dist\mooncoder-cli.exe`，必须再用 `scripts\set-exe-icon.py embed` 嵌入图标（`package.ps1` 已包含）
+- `dist-win\mooncoder-desktop.exe`：由 `_build\native\<profile>\build\cmd\desktop\desktop.exe` 经 `scripts\windows\finalize-desktop.ps1` 去控制台窗口 + 嵌入图标得到
+- `dist-win\mooncoder-cli.exe`：由 `_build\native\<profile>\build\cmd\cli\cli.exe` 复制，并用 `scripts\windows\set-exe-icon.py embed` 嵌入图标
+
+`package.ps1` 打包完成后会**自动删除 `_build` 临时目录**，只保留 `dist-win\` 下的最终可执行程序（与 Linux 的 `dist-linux\` 一致）；原始 `_build` 产物仅在加 `-KeepBuild` 或手动 `moon build` 时保留。运行期生成的配置/会话文件（`mooncoder-ui.json`、`mooncoder-sessions.json` 等）位于 exe 同目录；若之前用的是旧的 `dist\` 目录，把需要的配置文件复制到 `dist-win\` 即可。
 
 > `dist` 中的体积差异来自构建档位，不是功能删减：debug 桌面端约 4.3MB，release 约 2.7MB（`.text` 由约 4.0MB 降到 2.3MB）。
 >
 > `package.ps1` 会先跑 `moon check --target native`，**警告数不为 0 直接失败**（当前基线 0 warning / 0 error）。
+
+### Linux
+
+Linux 桌面端位于 `cmd/desktop_linux`（gpui X11/EGL 宿主 + PangoFT2 文本测量），与 Windows 共用
+`cmd/desktop_ui` 的界面逻辑。`cmd/desktop_linux` 是独立的嵌套 MoonBit 模块：
+Windows 根模块的 `moon check/test/build` 会跳过它，Linux 下需进入该目录构建（见下）。
+
+依赖（openEuler 22.03 / RHEL 系示例）：
+
+```sh
+sudo dnf install -y gcc pkgconf-pkg-config pango-devel fontconfig-devel \
+  libX11-devel mesa-libEGL-devel mesa-libGLES-devel libxkbcommon-devel
+```
+
+Debian / Ubuntu 对应包：`build-essential pkg-config libpango1.0-dev libfontconfig1-dev libx11-dev libegl-dev libgles-dev libxkbcommon-dev`。
+需要 PangoFT2 >= 1.50；1.49.3+ 也可由 `scripts/linux/linux_text_cc.sh` 内置的兼容头与彩色 glyph 跳过逻辑支持
+（首次构建会通过 `pkg-config` 自动探测并临时打补丁）。
+运行时可选工具：`zenity` 或 `kdialog`（目录选择）、`curl`（同步 HTTP 传输）、
+`imagemagick`（`import`）/ `gnome-screenshot` / `scrot` / `grim`（截图）、`xdg-open`（打开目录）。
+
+一键构建 CLI + 桌面端：
+
+```sh
+sh scripts/build_linux.sh            # debug
+sh scripts/build_linux.sh --release  # release
+```
+
+或手动构建（从 Windows 复制后先 `chmod +x scripts/linux/*` 确保脚本可执行）：
+
+```sh
+cd cmd/desktop_linux
+moon build --target native            # debug
+moon build --target native --release  # release
+cd ../..
+moon build --target native --release cmd/cli
+```
+
+产物：
+
+- 最终保留的可执行程序（`dist-linux/`）：
+  - `dist-linux/mooncoder-desktop`（桌面端）
+  - `dist-linux/mooncoder`（CLI）
+  - `dist-linux/mooncoder-desktop.desktop`（桌面启动器，含 `Icon=` 与 `StartupWMClass=gpui.mbt`）
+  - `dist-linux/mooncoder.desktop`（CLI 启动器，`Terminal=true`，带 `Icon=` 与 `Path=`）
+  - `dist-linux/mooncoder-desktop.png`（256×256 桌面图标，`#1C2230` 圆角方块 + 白色 “M”）
+  - `dist-linux/mooncoder-cli.png`（256×256 CLI 图标，与 Windows `mooncoder-cli.ico` 同一终端提示符图案）
+- 图标：桌面端窗口创建后会由 `cmd/desktop_linux/x11_icon.c` 通过 `_NET_WM_ICON` 设置标题栏/任务栏/Alt-Tab 图标（数据内嵌在 `cmd/desktop_linux/x11_icon_data.h`，含 16/24/32/48/64/128 六档）；与 Windows 桌面图标同为 `#1C2230` 圆角方块 + 白色 “M”。资源由 `python scripts/linux/gen_linux_icons.py` 生成（仅重新生成时需要 Pillow，构建不需要）。
+  - Linux 的 ELF 可执行文件本身不能内嵌图标（与 Windows PE 的图标资源不同），裸二进制在文件管理器里只能显示通用可执行文件图标；需要带图标时请使用上面的 `.desktop` 启动器（CLI 用 `mooncoder.desktop`，桌面端用 `mooncoder-desktop.desktop`）。
+- `scripts/build_linux.sh` 打包完成后会自动删除 `_build` 与 `cmd/desktop_linux/_build` 两个临时目录，只保留 `dist-linux/` 里的最终程序；调试时可设 `KEEP_BUILD=1` 跳过清理以复用增量编译。
+- 手动 `moon build` 的原始输出（仅未清理时存在；MoonBit 在 Linux 上也可能命名成 `desktop_linux.exe` / `cli.exe`，仍是 ELF 可执行文件）：
+  - `cmd/desktop_linux/_build/native/<debug|release>/build/mooncoder/desktop_linux/desktop_linux`
+  - `_build/native/<debug|release>/build/cmd/cli/cli`
+
+运行桌面端 / CLI：
+
+```sh
+./dist-linux/mooncoder-desktop   # 桌面端
+./dist-linux/mooncoder --help    # CLI（终端中运行）
+# 或在文件管理器里双击带图标的启动器：
+#   dist-linux/mooncoder.desktop         （会打开终端运行 CLI）
+#   dist-linux/mooncoder-desktop.desktop （启动桌面端）
+```
+
+> 注意：不要直接双击 `_build` 里的 `desktop_linux.exe`。`*.exe` 在 UKUI/peony（openEuler）等桌面会被关联到归档管理器，双击会被当成压缩包打开并报 `zipinfo: cannot find zipfile directory`。`dist-linux/` 里的副本去掉了 `.exe` 后缀，双击或终端运行都可以（需要图形会话环境，如 `DISPLAY=:0`）。
+
+> 注意：因为 `cmd/desktop_linux` 是嵌套模块，在仓库根目录执行
+> `moon build --target native cmd/desktop_linux` 不再有效；请先 `cd cmd/desktop_linux`。
+> 根目录的 `moon check --target native` / `moon test --target native` 只覆盖主模块（核心库 + CLI + Windows 桌面端）。
 
 ## 配置
 
@@ -65,6 +136,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
     { "id": "deepseek-chat", "base_url": "https://api.deepseek.com", "api_key": "sk-..." }
   ],
   "workdir": "",
+  "debug_log": false,
   "permissions": {
     "dangerous": ["run_command", "write_file"],
     "rules": ["allow run_command git status", "deny run_command rd /s"]
@@ -76,6 +148,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
 `collaboration.planner_tool_rounds` / `tool_rounds` 设为 `0` 表示不限制工具轮次。
+
+日志写入 exe 旁的 `mooncoder.log`（按 2 MB 轮转保留 5 份），行首带 `[INFO]` / `[DEBUG]` 级别标签。
+`debug_log`（设置 → 通用 → 调试日志）默认关闭：只记录 INFO（请求、工具调用、权限、错误、verify 等）；
+开启后额外记录 DEBUG 高频诊断（SSE `stream raw delta` / `SSE:`、`present busy`、`load 归一化`、滚轮、IME 等）。
+CLI 或未显式设置时，可用环境变量 `MOONCODER_LOG_LEVEL=debug`（或旧版 `MOONCODER_DEBUG` 非空）开启 DEBUG；`MOONCODER_LOG=0/off` 关闭日志。
 
 权限规则格式 `allow|ask|deny <tool> <pattern>`（pattern 省略等价于 `*`），按顺序匹配、**最后命中生效**；
 用户规则依次来自 `permissions.rules`、`<workdir>\.mooncoder\permissions.json`、exe 旁 `permissions.json`，
@@ -207,7 +284,7 @@ mooncoder-cli.exe --mcp           # MCP stdio 服务
 ## 测试
 
 ```powershell
-moon test --target native            # 全部包（200 项）
+moon test --target native            # 全部包（209 项）
 moon test --target native plugin     # 插件发现 / 命名 / 启停
 moon test --target native verify     # 项目识别 / 报告
 moon test --target native .          # 插件工具派发 / 权限规则 / 后台作业 / Code Mode
@@ -216,13 +293,19 @@ moon test --target native .          # 插件工具派发 / 权限规则 / 后�
 ## 目录结构
 
 ```
-cmd/desktop/         桌面入口（gpui.mbt 窗口、事件循环、场景绘制、交互命中）
+cmd/desktop/         Windows 桌面入口（gpui Windows 宿主 + DirectWrite 文本测量）
+cmd/desktop_linux/   Linux 桌面入口（嵌套模块：gpui X11/EGL 宿主 + PangoFT2 文本测量）
+cmd/desktop_ui/      共享桌面界面逻辑（全部 UI、会话、集成、设置、桌面 C stub）
   session.mbt          会话模型 + 持久化（序列化 / 解析 / 迁移，可脱 UI 单测）
   layout.mbt           场景几何纯函数（算布局；发射 items 在 desktop_scene_emit）
   events.mbt           集成事件队列（回调投递 → 主循环每帧统一消费）
   settings_spec.mbt    设置项表（渲染 / 步进 / 命中 / JSON 读写全由表驱动）
   tasks.mbt            自动化任务（表单、调度、落盘）
 cmd/cli/             命令行入口（REPL、ANSI 界面、流式展示、斜杠命令）
+scripts/             构建与打包脚本
+  build_linux.sh       Linux 一键构建 CLI + 桌面端
+  linux/               Linux 工具链包装（pkg-config/Pango 兼容、ar/ranlib 转发）
+  windows/             Windows 打包脚本（package / finalize-desktop / 图标 / 文件夹选择器）
 plugin/              插件发现 / 清单解析 / 工具命名 / 示例脚手架
 orchestrator/        多 Agent 流水线（规划 → 执行 → 验证/修复 → 审查）
 verify/              项目类型检测、构建/测试执行、报告与失败回灌

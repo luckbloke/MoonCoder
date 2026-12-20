@@ -1,0 +1,15 @@
+#!/bin/sh
+# Forward MoonBit's archive-index step to the selected Linux ranlib tool.
+set -u
+set -f
+
+tool=${RANLIB-ranlib}
+if [ -z "$tool" ]; then
+  printf '%s\n' "RANLIB must name an archiver indexer" >&2
+  exit 1
+fi
+if [ -f "$tool" ]; then
+  exec "$tool" "$@"
+else
+  exec $tool "$@"
+fi

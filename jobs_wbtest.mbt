@@ -2,14 +2,7 @@
 
 ///|
 fn jobs_test_workdir() -> String {
-  let tmp = js_env_get("TEMP")
-  let base = if tmp == "" {
-    "D:\\mooncoder\\temp\\jobs-test"
-  } else {
-    tmp + "\\mooncoder-jobs-test"
-  }
-  ensure_dir(base)
-  base
+  test_tmp_base("mooncoder-jobs-test")
 }
 
 ///|
@@ -45,11 +38,16 @@ fn jobs_test_call(id : String, name : String, args : String) -> String {
 ///|
 test "background job lifecycle output wait list and notifications" {
   let base = jobs_test_workdir()
+  let cmd = if is_windows() {
+    "echo hello-bg & echo err-bg 1>&2"
+  } else {
+    "echo hello-bg; echo err-bg 1>&2"
+  }
   let started = execute_tool(
     ToolCall::make(
       "j1",
       "run_command",
-      "{\"command\":\"echo hello-bg & echo err-bg 1>&2\",\"background\":true}",
+      "{\"command\":" + json_escape(cmd) + ",\"background\":true}",
     ),
     workdir=base,
   )
@@ -77,11 +75,16 @@ test "background job lifecycle output wait list and notifications" {
 ///|
 test "background job kill and timeout" {
   let base = jobs_test_workdir()
+  let slow = if is_windows() {
+    "ping -n 30 127.0.0.1 >nul"
+  } else {
+    "sleep 30"
+  }
   let started = execute_tool(
     ToolCall::make(
       "k1",
       "run_command",
-      "{\"command\":\"ping -n 30 127.0.0.1 >nul\",\"background\":true}",
+      "{\"command\":" + json_escape(slow) + ",\"background\":true}",
     ),
     workdir=base,
   )
@@ -100,7 +103,8 @@ test "background job kill and timeout" {
     ToolCall::make(
       "t1",
       "run_command",
-      "{\"command\":\"ping -n 30 127.0.0.1 >nul\",\"timeout_ms\":1000,\"background\":true}",
+      "{\"command\":" + json_escape(slow) +
+      ",\"timeout_ms\":1000,\"background\":true}",
     ),
     workdir=base,
   )
@@ -120,15 +124,23 @@ test "background job kill and timeout" {
 ///|
 test "background run_script starts program without shell and completes" {
   let base = jobs_test_workdir()
+  let (name, content) = if is_windows() {
+    (
+      "bg-script.cmd",
+      "@echo off\r\nchcp 65001 >nul\r\necho script-bg-%~1\r\n",
+    )
+  } else {
+    ("bg-script.sh", "#!/bin/sh\necho \"script-bg-$1\"\n")
+  }
   js_write_file(
-    base + "\\bg-script.cmd",
-    "@echo off\r\nchcp 65001 >nul\r\necho script-bg-%~1\r\n",
+    base + (if is_windows() { "\\" } else { "/" }) + name,
+    content,
   )
   let started = execute_tool(
     ToolCall::make(
       "s1",
       "run_script",
-      "{\"path\":\"bg-script.cmd\",\"args\":[\"hi\"],\"background\":true}",
+      "{\"path\":" + json_escape(name) + ",\"args\":[\"hi\"],\"background\":true}",
     ),
     workdir=base,
   )

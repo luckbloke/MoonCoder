@@ -370,7 +370,7 @@ fn scan_command_text(cmd : String) -> Array[String] {
 ///|
 fn perm_pattern_lower(pattern : String) -> String {
   let p = if is_windows() {
-    perm_trim(pattern).replace(old="/", new="\\")
+    perm_trim(pattern).replace_all(old="/", new="\\")
   } else {
     perm_trim(pattern)
   }
@@ -386,7 +386,7 @@ fn norm_path_key(p : String) -> String {
 ///|
 fn cmd_prefix_match(segment : String, pattern : String) -> Bool {
   let seg = if is_windows() {
-    perm_lower(perm_trim(segment).replace(old="/", new="\\"))
+    perm_lower(perm_trim(segment).replace_all(old="/", new="\\"))
   } else {
     perm_trim(segment)
   }
@@ -465,6 +465,13 @@ fn args_path_candidates(name : String, args_json : String, cwd : String) -> Arra
         }
         None => ()
       }
+    "grep" | "glob" => {
+      let p = match string_arg(args, "path") {
+        Some(v) => v
+        None => "."
+      }
+      out.push(resolve_tool_path_in(p, cwd))
+    }
     _ =>
       match string_arg(args, "path") {
         Some(p) => out.push(resolve_tool_path_in(p, cwd))
@@ -521,8 +528,18 @@ fn rule_matches(
         }
         None => false
       }
-    _ =>
-      match string_arg(args, "path") {
+    _ => {
+      let path_opt = match name {
+        "grep" | "glob" =>
+          Some(
+            match string_arg(args, "path") {
+              Some(v) => v
+              None => "."
+            },
+          )
+        _ => string_arg(args, "path")
+      }
+      match path_opt {
         Some(p) => {
           let rp = resolve_tool_path_in(p, cwd)
           path_prefix_match(rp, rule.pattern, cwd)
@@ -533,6 +550,7 @@ fn rule_matches(
             None => false
           }
       }
+    }
   }
 }
 

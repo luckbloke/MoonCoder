@@ -14,6 +14,7 @@ pub struct PipelineOptions {
   executors : Int // 执行者数量上限（实际人数由规划者拆出的独立任务数决定，且不超过 CPU 核数）
   planner_tool_rounds : Int // 规划阶段允许的调研轮次
   tool_rounds : Int // 执行/修复/审查阶段单回合工具轮次上限
+  context_tokens : Int // 模型上下文窗口（tokens，0 = 自动）
 }
 
 ///|
@@ -23,8 +24,9 @@ pub fn PipelineOptions::make(
   executors~ : Int = 1,
   planner_tool_rounds~ : Int = @mooncoder.DEFAULT_PLANNER_TOOL_ROUNDS,
   tool_rounds~ : Int = @mooncoder.DEFAULT_MAX_TOOL_ROUNDS,
+  context_tokens~ : Int = 0,
 ) -> PipelineOptions {
-  { verify, max_fix_rounds, executors, planner_tool_rounds, tool_rounds }
+  { verify, max_fix_rounds, executors, planner_tool_rounds, tool_rounds, context_tokens }
 }
 
 ///|
@@ -53,12 +55,17 @@ pub fn PipelineOptions::tool_rounds(self : PipelineOptions) -> Int {
 }
 
 ///|
+pub fn PipelineOptions::context_tokens(self : PipelineOptions) -> Int {
+  self.context_tokens
+}
+
+///|
 let planner_system : String =
   #|你是 mooncoder 多 Agent 协作中的「规划者」。
   #|你的职责：先自行判断用户需求。如果只是问候、致谢、闲聊或可直接用已有知识/上下文回答的简单问题，
   #|直接用用户语言简洁回答，不要调用任何工具，不要输出编号计划或 JSON 任务清单；系统会把你的回答直接作为最终回复。
   #|如果任务需要实际查看/修改代码库或操作本机（文件、命令、软件/GUI），先用只读工具或只读查询调研：
-  #|read_file / list_dir / path_exists、只读 shell 查询（如 PowerShell 查看系统环境与已安装软件）、computer_windows / computer_screenshot。
+  #|read_file（大文件用 offset/limit）/ grep / glob / list_dir / path_exists、只读 shell 查询（Windows 直接写 PowerShell 命令，不要嵌套 powershell -Command；如查看系统环境与已安装软件）、computer_windows / computer_screenshot。
   #|检测可用软件时用 system_environment（可按 query 过滤、用 search_paths 搜索额外目录），它会列出已安装软件、
   #|PATH 中的可执行命令以及桌面/下载等目录里的便携单机可执行程序，据此判断软件是否存在及用 CLI 还是 GUI。
   #|不要写入文件，不要执行会改变系统状态的命令。调研后输出一份可执行的编号计划：要改哪些文件/操作、每一步做什么、如何验证。
@@ -89,7 +96,7 @@ let executor_system : String =
   #|涉及本机软件或 GUI 时，先自行检测系统环境和已安装/便携软件（system_environment，可用 query/search_paths、只读 shell 查询、computer_windows / computer_screenshot），
   #|再根据结果决定使用命令行/脚本还是 computer_use；不要假设某个软件已安装或界面固定。
   #|使用 computer_use 时先看清界面，再小步操作，每次点击/输入后重新截图确认。
-  #|优先使用工具获取事实；每次写入后尽量读取/运行验证。谨慎执行破坏性命令。
+  #|优先使用工具获取事实（修改已有文件用 edit，按内容/文件名搜索用 grep / glob，读取大文件用 read_file 的 offset/limit，Windows shell 默认 PowerShell 且不要嵌套 powershell -Command）；每次写入后尽量读取/运行验证。谨慎执行破坏性命令。
   #|完成后用简短条目总结：具体完成了哪些任务、修改了哪些文件、验证结果与遗留风险，使用用户的语言。
   #|
 
@@ -515,6 +522,7 @@ async fn agent_turn(
   rules~ : Array[@mooncoder.PermissionRule] = [],
   policy_rules~ : Array[@mooncoder.PermissionRule] = [],
   max_rounds~ : Int = @mooncoder.DEFAULT_MAX_TOOL_ROUNDS,
+  context_tokens~ : Int = 0,
 ) -> Result[String, String] {
   let result : Ref[Result[String, String]] = Ref(Err("agent 未返回结果"))
   @mooncoder.run_once_stream_with_callback(
@@ -535,6 +543,7 @@ async fn agent_turn(
     rules~,
     policy_rules~,
     max_rounds~,
+    context_tokens~,
   )
   result.val
 }
@@ -619,6 +628,7 @@ pub async fn run_pipeline(
     rules~,
     policy_rules~,
     max_rounds=planner_rounds,
+    context_tokens=opts.context_tokens(),
   ) {
     Ok(s) => s
     Err(e) => {
@@ -703,6 +713,7 @@ pub async fn run_pipeline(
               rules~,
               policy_rules~,
               max_rounds=opts.tool_rounds(),
+              context_tokens=opts.context_tokens(),
             ) {
             Ok(s) => {
               if !had_delta.val && s.trim().to_owned() != "" {
@@ -784,6 +795,7 @@ pub async fn run_pipeline(
         rules~,
         policy_rules~,
         max_rounds=opts.tool_rounds(),
+              context_tokens=opts.context_tokens(),
       ) {
       Ok(s) => exec_summary = s
       Err(e) => {
@@ -852,6 +864,7 @@ pub async fn run_pipeline(
             rules~,
             policy_rules~,
             max_rounds=opts.tool_rounds(),
+              context_tokens=opts.context_tokens(),
           ) {
             Ok(s) =>
               exec_summary = exec_summary + "\n\n[自动修复 round " + round.to_string() + "]\n" + s
@@ -900,6 +913,7 @@ pub async fn run_pipeline(
     rules~,
     policy_rules~,
     max_rounds=opts.tool_rounds(),
+              context_tokens=opts.context_tokens(),
   ) {
     Ok(s) => on_done(Ok(s))
     Err(e) => on_done(Err("审查阶段失败: " + e))

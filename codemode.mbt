@@ -253,6 +253,7 @@ async fn execute_code_mode_async(
   sandbox_paths~ : Bool,
   rules~ : Array[PermissionRule],
   policy_rules~ : Array[PermissionRule],
+  should_stop~ : () -> Bool = fn() { false },
 ) -> String {
   match parse_code_plan(args_json) {
     Err(msg) => "ERROR: " + msg
@@ -263,6 +264,15 @@ async fn execute_code_mode_async(
       let mut idx = 0
       for step in steps {
         if stopped {
+          break
+        }
+        if should_stop() {
+          results.push({
+            id: step.id,
+            tool: step.tool,
+            output: "ERROR: 用户已请求停止，已跳过该步骤",
+          })
+          stopped = true
           break
         }
         let args_sub = substitute_code_vars(step.args_json, vars)
@@ -280,6 +290,7 @@ async fn execute_code_mode_async(
           sandbox_paths~,
           rules~,
           policy_rules~,
+          should_stop~,
         ) catch {
           e => "ERROR: 步骤执行异常: \{e}"
         }

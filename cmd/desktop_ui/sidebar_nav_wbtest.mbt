@@ -155,3 +155,27 @@ test "desktop_sidebar_rows folds multiple executors as one clickable group" {
   assert_eq(hit.length(), 2)
   assert_eq(hit[1].idx, 3)
 }
+
+///|
+test "desktop_sidebar_tree survives cyclic / duplicate session ids" {
+  // 运行期数据被破坏时的最后一道防线：树遍历不能无限递归。
+  let root = desktop_session_new("root", 0, "", "")
+  let child = desktop_session_new("child", root.id, "", "")
+  // 构造互环 + 重复 id
+  root.parent = child.id
+  child.parent = root.id
+  let cyc = [root, child]
+  let tree = desktop_sidebar_tree(cyc, Map([]), false)
+  assert_true(tree.length() <= cyc.length())
+  // 自环
+  let self = desktop_session_new("self", 0, "", "")
+  self.parent = self.id
+  let tree2 = desktop_sidebar_tree([self], Map([]), false)
+  assert_true(tree2.length() <= 1)
+  // 重复 id：子会话 id 与父会话相同，仍不能递归爆栈
+  let p = desktop_session_new("p", 0, "", "")
+  let c = desktop_session_new("c", p.id, "", "")
+  c.id = p.id
+  let tree3 = desktop_sidebar_tree([p, c], Map([]), false)
+  assert_true(tree3.length() <= 2)
+}

@@ -23,10 +23,47 @@ fn final_content_of(resp_text : String) -> String {
   choice_string(first_choice_message(parse_json_or(resp_text)), "content")
 }
 
+/// 最近一轮工具调用的失败签名：若该轮首个工具结果以 ERROR 开头，
+/// 返回「工具名 + 参数」拼接的签名；否则返回空串。用于检测模型反复用
+/// 相同参数调用工具且持续失败（如写入参数被截断）的死循环。
+fn last_tool_round_failure_signature(working : Array[Msg]) -> String {
+  let n = working.length()
+  let mut i = n - 1
+  let mut calls : Array[ToolCall] = []
+  let mut found = false
+  while i >= 0 && !found {
+    match working[i] {
+      Msg::AssistantTools(_, cs) => {
+        calls = cs
+        found = true
+      }
+      _ => i -= 1
+    }
+  }
+  if !found || calls.length() == 0 || i + 1 >= n {
+    return ""
+  }
+  let failed = match working[i + 1] {
+    Msg::ToolResult(_, _, c) => c.has_prefix("ERROR")
+    _ => false
+  }
+  if !failed {
+    return ""
+  }
+  let sb = StringBuilder()
+  for tc in calls {
+    sb.write_string(tc.name)
+    sb.write_string("\u0001")
+    sb.write_string(tc.arguments)
+    sb.write_string("\u0002")
+  }
+  sb.to_string()
+}
+
 let system_prompt_win : String =
   #|你是 mooncoder，一个运行在用户 Windows 机器上的编码 agent。
-  #|环境事实：操作系统是 Windows，shell 是 cmd.exe（用 dir 而非 ls/pwd，路径用反斜杠）；输出编码已自动处理。
-  #|你可以调用工具读取、写入文件，列目录，检查路径、执行命令、查询后台作业、编排小流程以及操作真实桌面 GUI。
+  #|环境事实：操作系统是 Windows，run_command 默认使用系统自带 PowerShell（脚本经 -EncodedCommand 传递，不拼接命令行引号）；路径用反斜杠；输出编码已自动处理。
+  #|你可以调用工具读取、写入、编辑文件，搜索文件内容/文件名，列目录，检查路径、执行命令、查询后台作业、编排小流程以及操作真实桌面 GUI。
   #|回答使用用户的语言。
   #|
   #|先自行判断用户意图，不要依赖固定关键词：
@@ -48,9 +85,12 @@ let system_prompt_win : String =
   #|- 使用 computer_use 时先看清界面，再小步操作；每次点击或输入后重新截图确认，不要盲点。
   #|
   #|工具使用要点：
-  #|- 优先用工具获取事实；如果某个命令失败，换用 Windows 语法重试，不要反复尝试 Unix 命令。
+  #|- 优先用工具获取事实；如果某个命令失败，换用 PowerShell 语法重试，不要反复尝试 Unix/cmd 命令。
+  #|- 读取大文件或定位代码用 read_file 的 offset/limit（按行返回带行号切片）；修改已有文件优先用 edit（old_string 必须与原文完全一致，默认要求唯一匹配，多处替换设 replace_all:true）；按内容/文件名搜索用 grep / glob，不要用 shell 手拼引号做搜索。
   #|- 执行脚本文件优先用 run_script（path、args 字符串数组、可选 timeout_ms）：按扩展名自动选择解释器，不要把解释器命令和引号手写进 shell。
-  #|- 临时管道/重定向/cmd 内建命令用 run_command（可选 timeout_ms，默认 120 秒，最大 1800000 毫秒）。
+  #|- 写入较长文件时用 write_file 分块：先写第一段（mode 省略即覆盖），后续段落用 mode:"append" 追加（每段约 2000~3000 字符）。content 过长会被单次输出上限截断，导致参数 JSON 不完整而写入失败。
+  #|- run_command 在 Windows 默认使用 PowerShell，直接把 PowerShell 命令作为 command 传入，不要再用 powershell -NoProfile -Command "..." 包一层（外层 PowerShell 会先展开 $_、$env: 等变量，导致内层命令失效甚至遍历整个目录直到超时）；也不要写 cmd /c "..."，需要 cmd 专用语法时传 shell:"cmd" 并直接写 cmd 命令。请使用 PowerShell 语法（Get-ChildItem / Get-Content / Select-String / $env:VAR 等）；Windows PowerShell 5.1 不支持 && / ||，多条语句用 `;` 或 `if ($?) { ... }`。递归查找文件或内容优先用 glob / grep，不要用 Get-ChildItem -Recurse 扫描大目录。
+  #|- 命令默认非交互且 stdin 为空：不要运行等待输入的交互式程序（如 pause、Read-Host、more、没有参数的交互式 CLI）；需要输入时改用参数/管道，耗时或并行任务用 background:true。临时管道/重定向/PowerShell 内建命令用 run_command（可选 timeout_ms，默认 120 秒，最大 1800000 毫秒）。
   #|- run_command / run_script 的结果包含 exit_code、timed_out、duration_ms 以及分开的 stdout / stderr；输出过长时会截断显示并在末尾给出完整日志文件路径，可用 read_file 查看。
   #|- 耗时或并行任务可给 run_command / run_script 传 background:true 转入后台，立即得到 job_id；用 job_output 轮询输出、job_wait 等待结束、job_kill 终止、job_list 查看全部。后台作业结束时会收到完成通知。
   #|- 需要把多个工具调用串成一个小流程时可用 code_mode（steps 数组，后续步骤用 {{id}} 引用前面输出；默认最多 50 步，可用 max_steps 调到 1..200）；它没有直接文件系统/进程权限，每一步仍受当前沙箱、白名单与确认规则约束。
@@ -62,7 +102,7 @@ let system_prompt_win : String =
 let system_prompt_linux : String =
   #|你是 mooncoder，一个运行在用户 Linux 机器上的编码 agent。
   #|环境事实：操作系统是 Linux，shell 是 /bin/sh（支持 bash 语法，路径用正斜杠 /）；输出编码为 UTF-8。
-  #|你可以调用工具读取、写入文件，列目录，检查路径、执行命令、查询后台作业、编排小流程以及操作真实桌面 GUI。
+  #|你可以调用工具读取、写入、编辑文件，搜索文件内容/文件名，列目录，检查路径、执行命令、查询后台作业、编排小流程以及操作真实桌面 GUI。
   #|回答使用用户的语言。
   #|
   #|先自行判断用户意图，不要依赖固定关键词：
@@ -81,8 +121,10 @@ let system_prompt_linux : String =
   #|
   #|工具使用要点：
   #|- 优先用工具获取事实；如果某个命令失败，换用 Linux shell 语法重试，不要反复尝试 Windows 命令。
+  #|- 读取大文件或定位代码用 read_file 的 offset/limit（按行返回带行号切片）；修改已有文件优先用 edit（old_string 必须与原文完全一致，默认要求唯一匹配，多处替换设 replace_all:true）；按内容/文件名搜索用 grep / glob，不要用 shell 手拼引号做搜索。
   #|- 执行脚本文件优先用 run_script（path、args 字符串数组、可选 timeout_ms）：按扩展名自动选择解释器，不要把解释器命令和引号手写进 shell。
-  #|- 临时管道/重定向/shell 内建命令用 run_command（可选 timeout_ms，默认 120 秒，最大 1800000 毫秒）。
+  #|- 写入较长文件时用 write_file 分块：先写第一段（mode 省略即覆盖），后续段落用 mode:"append" 追加（每段约 2000~3000 字符）。content 过长会被单次输出上限截断，导致参数 JSON 不完整而写入失败。
+  #|- 命令默认非交互且 stdin 为空：不要运行等待输入的交互式程序；需要输入时改用参数/管道，耗时或并行任务用 background:true。临时管道/重定向/shell 内建命令用 run_command（可选 timeout_ms，默认 120 秒，最大 1800000 毫秒）。
   #|- run_command / run_script 的结果包含 exit_code、timed_out、duration_ms 以及分开的 stdout / stderr；输出过长时会截断显示并在末尾给出完整日志文件路径，可用 read_file 查看。
   #|- 耗时或并行任务可给 run_command / run_script 传 background:true 转入后台，立即得到 job_id；用 job_output 轮询输出、job_wait 等待结束、job_kill 终止、job_list 查看全部。后台作业结束时会收到完成通知。
   #|- 需要把多个工具调用串成一个小流程时可用 code_mode（steps 数组，后续步骤用 {{id}} 引用前面输出；默认最多 50 步，可用 max_steps 调到 1..200）；它没有直接文件系统/进程权限，每一步仍受当前沙箱、白名单与确认规则约束。
@@ -185,6 +227,7 @@ pub async fn run_once_stream_with_callback(
   sandbox_paths~ : Bool = false,
   rules~ : Array[PermissionRule] = [],
   policy_rules~ : Array[PermissionRule] = [],
+  context_tokens~ : Int = 0,
 ) -> Unit {
   // 工作区跟随会话：workdir 逐级显式传给工具（execute_tool_async / run_command），
   // 不再改写进程级 tool_cwd —— 并行执行者会互相覆盖全局状态。
@@ -243,6 +286,10 @@ pub async fn run_once_stream_with_callback(
   let mut flatten_history = false // 工具不支持 → 历史改写为纯文本
   let mut system_simplified = false // system 位置不合规 → 去掉环境附加段重试
   let mut transient_retries = 0 // 瞬时错误（网络抖动 / 上游中断）重试计数
+  let mut context_shrinks = 0 // 上下文超限后自动压缩重试计数
+  let mut force_budget = 0 // 上下文超限后收紧的消息 token 预算（0 = 按模型自动）
+  let mut fail_sig = "" // 最近一轮失败工具调用的签名
+  let mut fail_streak = 0 // 连续相同失败签名出现次数
   let mut result : Result[String, String] = Err(
     if unlimited { "请求未完成" } else { tool_round_limit_message(round_cap) },
   )
@@ -259,11 +306,23 @@ pub async fn run_once_stream_with_callback(
       system + "\n注意：当前接口不支持工具调用，请直接用文字回答，不要尝试调用工具。"
     }
     // 降级：工具不支持 → 历史改写为 user/assistant 交替纯文本
-    let effective_messages = if flatten_history {
+    let effective_raw = if flatten_history {
       flatten_history_to_text(working)
     } else {
       working
     }
+    // 按模型上下文窗口统一做 token 预算压缩（保留 system + 当前任务 +
+    // 最近工具轮；超限时丢弃最旧历史并截断超大工具结果）。
+    let mut msg_budget = message_budget_for_request(
+      cfg,
+      context_tokens,
+      req_system,
+      tools_on,
+    )
+    if force_budget > 0 && force_budget < msg_budget {
+      msg_budget = force_budget
+    }
+    let effective_messages = compact_messages_for_budget(effective_raw, msg_budget)
     let resp_text = try native_http_post_stream(cfg, encode_request(cfg, effective_messages, system=req_system, tools=tools_on, env_append=!system_simplified, allowed_tools~), on_delta~, on_reasoning~, should_stop~) catch {
       e => {
         log_append("round \{round} 网络错误: \{e}")
@@ -284,7 +343,7 @@ pub async fn run_once_stream_with_callback(
     } else if resp_text.has_prefix("网络错误:") {
       resp_text
     } else {
-      let step = try agent_step_async(
+      let step = agent_step_async(
         cfg,
         working,
         resp_text,
@@ -297,12 +356,8 @@ pub async fn run_once_stream_with_callback(
         sandbox_paths~,
         rules~,
         policy_rules~,
-      ) catch {
-        e => {
-          log_append("round \{round} 工具执行异常: \{e}")
-          Err("工具执行错误: \{e}")
-        }
-      }
+        should_stop~,
+      )
       match step {
         Err(e) => {
           // 降级链：工具不支持 → 纯文本历史重试；system 位置/条数不合规 →
@@ -328,6 +383,25 @@ pub async fn run_once_stream_with_callback(
         }
         Ok(Continue) => {
           log_append("round \{round} 工具轮完成，继续")
+          let sig = last_tool_round_failure_signature(working)
+          if sig == "" {
+            fail_sig = ""
+            fail_streak = 0
+          } else if sig == fail_sig {
+            fail_streak += 1
+          } else {
+            fail_sig = sig
+            fail_streak = 1
+          }
+          if fail_streak >= 3 {
+            log_append(
+              "round \{round} 连续 \{fail_streak} 轮相同参数的工具调用均失败，停止重试",
+            )
+            result = Err(
+              "模型连续 \{fail_streak} 轮用相同参数调用工具且都失败（常见原因：写入内容过长，参数 JSON 被模型单次输出上限截断）。已停止重复尝试；请把任务拆小，或让模型分块写入文件。",
+            )
+            finished = true
+          }
           ""
         }
       }
@@ -339,6 +413,23 @@ pub async fn run_once_stream_with_callback(
         log_append("stop 检查点(错误路径)：保留 \{partial.length()} 字符已收内容")
         result = Ok(partial)
         finished = true
+      } else if is_context_length_error(step_error) &&
+        context_shrinks < MAX_CONTEXT_SHRINK_RETRIES {
+        // 上下文超限：解析模型上限 → 收紧预算 → 压缩 working 后同轮重试。
+        context_shrinks += 1
+        let next_budget = next_shrunk_message_budget(
+          cfg,
+          req_system,
+          tools_on,
+          msg_budget,
+          step_error,
+        )
+        log_append(
+          "round \{round} 上下文超限，自动压缩后重试 (\{context_shrinks}/\{MAX_CONTEXT_SHRINK_RETRIES}，消息预算 \{msg_budget}→\{next_budget} tokens): \{step_error}",
+        )
+        force_budget = next_budget
+        round -= 1
+        continue
       } else if is_transient_error(step_error) &&
         transient_retries < (if is_upstream_pool_error(step_error) { 4 } else { 3 }) {
         transient_retries += 1
@@ -367,7 +458,11 @@ pub async fn run_once_stream_with_callback(
   if !finished && !should_stop() {
     log_append("达到工具轮次上限 \{round_cap}，尝试无工具收尾")
     let final_system = tool_limit_final_system(system, round_cap)
-    let final_messages = flatten_history_to_text(working)
+    let final_budget = message_budget_for_request(cfg, context_tokens, final_system, false)
+    let final_messages = compact_messages_for_budget(
+      flatten_history_to_text(working),
+      final_budget,
+    )
     let final_body = encode_request(
       cfg,
       final_messages,
@@ -425,7 +520,8 @@ async fn agent_step_async(
   sandbox_paths~ : Bool = false,
   rules~ : Array[PermissionRule] = [],
   policy_rules~ : Array[PermissionRule] = [],
-) -> Result[StepResult, String] raise {
+  should_stop~ : () -> Bool = fn() { false },
+) -> Result[StepResult, String] {
   let parsed = parse_json_or(resp_text)
   match err_message(parsed) {
     Some(msg) => return Err("API 错误: " + msg)
@@ -458,22 +554,53 @@ async fn agent_step_async(
     return Err("模型返回了空内容（该模型可能不支持当前请求格式，或触发了内容过滤）")
   }
   working.push(Msg::AssistantTools(content, tool_calls))
+  // 同一条响应里模型可能重复发出完全相同的工具调用（常见于输出被截断后
+  // 反复重试）。相同「工具名 + 参数」只执行一次，其余复用结果，避免几十次
+  // 无效写盘 / 命令执行刷屏。
+  let seen : Map[String, String] = Map([])
   for tc in tool_calls {
-    on_tool(tc.name, tc.arguments)
-    log_append("工具执行中: \{tc.name}")
-    let result = execute_tool_async(
-      tc,
-      confirm~,
-      dangerous~,
-      workdir~,
-      allowed_tools~,
-      sandbox_paths~,
-      rules~,
-      policy_rules~,
-    )
-    log_append("工具结果: \{tc.name} (\{result.length()} 字符)")
-    on_tool_result(result)
-    working.push(Msg::ToolResult(tc.id, tc.name, result))
+    let sig = tc.name + "\u0000" + tc.arguments
+    match seen.get(sig) {
+      Some(_) => {
+        log_append("工具重复调用已跳过: \{tc.name}")
+        working.push(
+          Msg::ToolResult(tc.id, tc.name, "（重复调用，已复用上一条结果）"),
+        )
+      }
+      None => {
+        on_tool(tc.name, tc.arguments)
+        let result = if should_stop() {
+          log_append("工具调用已跳过（已请求停止）: \{tc.name}")
+          "ERROR: 用户已请求停止，已跳过该工具调用"
+        } else {
+          log_append("工具执行中: \{tc.name}")
+          // 工具执行异常必须转成 ToolResult，否则 assistant tool_calls 缺少配对结果，
+          // 下一轮请求会被接口拒绝或导致界面一直卡在工具执行中。
+          try execute_tool_async(
+            tc,
+            confirm~,
+            dangerous~,
+            workdir~,
+            allowed_tools~,
+            sandbox_paths~,
+            rules~,
+            policy_rules~,
+            should_stop~,
+          ) catch {
+            e => {
+              log_append("工具执行异常: \{tc.name}: \{e}")
+              "ERROR: 工具执行异常: \{e}"
+            }
+          }
+        }
+        log_append("工具结果: \{tc.name} (\{result.length()} 字符)")
+        on_tool_result(result)
+        seen.set(sig, result)
+        working.push(
+          Msg::ToolResult(tc.id, tc.name, cap_tool_result_for_context(result)),
+        )
+      }
+    }
   }
   Ok(Continue)
 }
@@ -548,11 +675,25 @@ fn agent_step(
     return Ok(Final(content))
   }
   working.push(Msg::Assistant(content))
+  let seen : Map[String, String] = Map([])
   for tc in tool_calls {
-    on_tool(tc.name, tc.arguments)
-    let result = execute_tool(tc)
-    on_tool_result(result)
-    working.push(Msg::ToolResult(tc.id, tc.name, result))
+    let sig = tc.name + "\u0000" + tc.arguments
+    match seen.get(sig) {
+      Some(_) => {
+        working.push(
+          Msg::ToolResult(tc.id, tc.name, "（重复调用，已复用上一条结果）"),
+        )
+      }
+      None => {
+        on_tool(tc.name, tc.arguments)
+        let result = execute_tool(tc)
+        on_tool_result(result)
+        seen.set(sig, result)
+        working.push(
+          Msg::ToolResult(tc.id, tc.name, cap_tool_result_for_context(result)),
+        )
+      }
+    }
   }
   Ok(Continue)
 }
@@ -587,11 +728,13 @@ async fn agent_loop_native(
   let max_rounds = DEFAULT_MAX_TOOL_ROUNDS
   while round < max_rounds {
     round = round + 1
-    let resp_text = try native_http_post(cfg, encode_request(cfg, working)) catch {
+    let req_budget = message_budget_for_request(cfg, 0, system_prompt, true)
+    let req_msgs = compact_messages_for_budget(working, req_budget)
+    let resp_text = try native_http_post(cfg, encode_request(cfg, req_msgs)) catch {
       _ => {
         // 网络类瞬时故障自动重试一次（间隔 1s）
         @async.sleep(1000)
-        try native_http_post(cfg, encode_request(cfg, working)) catch {
+        try native_http_post(cfg, encode_request(cfg, req_msgs)) catch {
           e2 => return Err("网络错误: \{e2}")
         }
       }
@@ -603,10 +746,12 @@ async fn agent_loop_native(
     }
   }
   // 轮次耗尽：无工具收尾一次（与原 loop 共用 system_prompt）。
+  let final_system_native = tool_limit_final_system(system_prompt, max_rounds)
+  let final_budget_native = message_budget_for_request(cfg, 0, final_system_native, false)
   let final_body = encode_request(
     cfg,
-    flatten_history_to_text(working),
-    system=tool_limit_final_system(system_prompt, max_rounds),
+    compact_messages_for_budget(flatten_history_to_text(working), final_budget_native),
+    system=final_system_native,
     tools=false,
   )
   let resp_text = try native_http_post(cfg, final_body) catch {
@@ -630,7 +775,9 @@ async fn agent_loop_stream(
   let max_rounds = DEFAULT_MAX_TOOL_ROUNDS
   while round < max_rounds {
     round = round + 1
-    let resp_text = try native_http_post_stream(cfg, encode_request(cfg, working), on_delta=fn(s) {
+    let req_budget = message_budget_for_request(cfg, 0, system_prompt, true)
+    let req_msgs = compact_messages_for_budget(working, req_budget)
+    let resp_text = try native_http_post_stream(cfg, encode_request(cfg, req_msgs), on_delta=fn(s) {
       print_str(s)
     }) catch {
       e => return Err("网络错误: \{e}")
@@ -642,10 +789,15 @@ async fn agent_loop_stream(
       Ok(Continue) => ()
     }
   }
+  let final_system_stream = tool_limit_final_system(system_prompt, max_rounds)
+  let final_budget_stream = message_budget_for_request(cfg, 0, final_system_stream, false)
   let final_body = encode_request(
     cfg,
-    flatten_history_to_text(working),
-    system=tool_limit_final_system(system_prompt, max_rounds),
+    compact_messages_for_budget(
+      flatten_history_to_text(working),
+      final_budget_stream,
+    ),
+    system=final_system_stream,
     tools=false,
   )
   let resp_text = try native_http_post_stream(cfg, final_body, on_delta=fn(s) {
@@ -668,17 +820,21 @@ fn agent_loop_sync(cfg : Config, messages : Array[Msg]) -> Result[String, String
   let max_rounds = DEFAULT_MAX_TOOL_ROUNDS
   while round < max_rounds {
     round = round + 1
-    let resp_text = curl_post(cfg, encode_request(cfg, working))
+    let req_budget = message_budget_for_request(cfg, 0, system_prompt, true)
+    let req_msgs = compact_messages_for_budget(working, req_budget)
+    let resp_text = curl_post(cfg, encode_request(cfg, req_msgs))
     match agent_step(cfg, working, resp_text) {
       Err(e) => return Err(e)
       Ok(Final(reply)) => return Ok(reply)
       Ok(Continue) => ()
     }
   }
+  let final_system_sync = tool_limit_final_system(system_prompt, max_rounds)
+  let final_budget_sync = message_budget_for_request(cfg, 0, final_system_sync, false)
   let final_body = encode_request(
     cfg,
-    flatten_history_to_text(working),
-    system=tool_limit_final_system(system_prompt, max_rounds),
+    compact_messages_for_budget(flatten_history_to_text(working), final_budget_sync),
+    system=final_system_sync,
     tools=false,
   )
   let resp_text = curl_post(cfg, final_body)
@@ -701,12 +857,12 @@ pub fn encode_request(
   let cwd = tool_cwd()
   let env_content =
     (if is_windows() {
-      "运行环境: Windows；shell 为 cmd.exe（请使用 Windows 命令，如 dir 而非 ls/pwd）；当前工作目录: "
+      "运行环境: Windows；run_command 默认 shell 为 PowerShell（直接写 PowerShell 命令，不要嵌套 powershell -Command \"...\"；需要 cmd 时传 shell:\"cmd\"；路径用反斜杠）；当前工作目录: "
     } else {
       "运行环境: Linux；shell 为 /bin/sh（bash 语法，路径用 /）；当前工作目录: "
     }) +
     (if cwd == "" { "（进程默认）" } else { cwd }) +
-    "；read_file/write_file/list_dir 基于该目录。"
+    "；read_file/write_file/edit/grep/glob/list_dir 基于该目录。"
   // 单条 system（环境说明以 \n\n 并入），严格模型（要求 system 必须在最前
   // 且只有一条）也能接受；system 位置不合规降级时去掉环境附加段。
   let merged_system = if env_append {
@@ -944,7 +1100,8 @@ fn encode_message_items(messages : Array[Msg]) -> String {
           tb.write_string(
             "{\"id\":" + json_escape(tc.id) +
             ",\"type\":\"function\",\"function\":{\"name\":" + json_escape(tc.name) +
-            ",\"arguments\":" + json_escape(tc.arguments) + "}}",
+            ",\"arguments\":" + json_escape(sanitize_tool_arguments(tc.arguments)) +
+            "}}",
           )
         }
         tb.write_string("]}")

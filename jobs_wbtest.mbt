@@ -39,7 +39,7 @@ fn jobs_test_call(id : String, name : String, args : String) -> String {
 test "background job lifecycle output wait list and notifications" {
   let base = jobs_test_workdir()
   let cmd = if is_windows() {
-    "echo hello-bg & echo err-bg 1>&2"
+    "Write-Output 'hello-bg'; [Console]::Error.WriteLine('err-bg')"
   } else {
     "echo hello-bg; echo err-bg 1>&2"
   }
@@ -76,7 +76,7 @@ test "background job lifecycle output wait list and notifications" {
 test "background job kill and timeout" {
   let base = jobs_test_workdir()
   let slow = if is_windows() {
-    "ping -n 30 127.0.0.1 >nul"
+    "Start-Sleep -Seconds 30"
   } else {
     "sleep 30"
   }
@@ -183,4 +183,39 @@ async test "async background job start wait and output" {
   )
   assert_true(waited.contains("async-bg-ok"))
   assert_true(waited.contains("exit_code=0"))
+}
+
+///|
+test "job_wait stops waiting when should_stop is true" {
+  let base = jobs_test_workdir()
+  let slow = if is_windows() {
+    "Start-Sleep -Seconds 30"
+  } else {
+    "sleep 30"
+  }
+  let started = execute_tool(
+    ToolCall::make(
+      "sc1",
+      "run_command",
+      "{\"command\":" + json_escape(slow) + ",\"background\":true}",
+    ),
+    workdir=base,
+  )
+  let id = jobs_test_id(started)
+  assert_true(id != "")
+  let t0 = js_uptime_ms()
+  let waited = job_wait_text_sync(
+    id,
+    timeout_ms=10000,
+    should_stop=fn() { true },
+  )
+  let elapsed = js_uptime_ms() - t0
+  assert_true(waited.contains("已请求停止"))
+  assert_true(elapsed < 3000.0)
+  let killed = jobs_test_call(
+    "sc2",
+    "job_kill",
+    "{\"id\":" + json_escape(id) + "}",
+  )
+  assert_true(killed.contains("已终止作业"))
 }

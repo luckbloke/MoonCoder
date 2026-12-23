@@ -170,19 +170,31 @@ pub fn job_started_message(id : String, label : String) -> String {
 }
 
 ///|
-/// 以系统 shell（Windows: cmd.exe；POSIX: /bin/sh）启动后台命令。
+/// 以系统 shell 启动后台命令。Windows 默认 PowerShell（-EncodedCommand，避免引号拼接），
+/// 可显式传 shell="cmd" 走 cmd.exe；POSIX 走 /bin/sh。
 pub fn start_background_shell(
   command : String,
   cwd : String,
   timeout_ms : Int,
+  shell~ : String = "auto",
 ) -> String {
   let wd = job_cwd(cwd)
-  let cmdline = if is_windows() {
-    "cmd /d /c chcp 65001 >nul & " + command
-  } else {
-    command
+  match resolve_shell_kind(shell) {
+    Err(msg) => "ERROR: " + msg
+    Ok("powershell") => {
+      let cmdline = build_powershell_cmdline(powershell_shell_script(command))
+      start_job_process(command, cmdline, wd, timeout_ms)
+    }
+    Ok("cmd") => {
+      let cmdline = if is_windows() {
+        "cmd /d /c chcp 65001 >nul & " + command
+      } else {
+        command
+      }
+      start_job_process(command, cmdline, wd, timeout_ms)
+    }
+    Ok(_) => start_job_process(command, command, wd, timeout_ms)
   }
-  start_job_process(command, cmdline, wd, timeout_ms)
 }
 
 ///|
@@ -336,11 +348,18 @@ pub fn job_list_text() -> String {
 }
 
 ///|
-/// 轮询直到作业结束或超时；返回是否在超时前结束。
-fn wait_job_until(id : String, timeout_ms : Int) -> Bool {
+/// 轮询直到作业结束、超时或收到停止请求；返回是否在超时前结束。
+fn wait_job_until(
+  id : String,
+  timeout_ms : Int,
+  should_stop~ : () -> Bool = fn() { false },
+) -> Bool {
   let start = js_now_ms()
   let limit = if timeout_ms < 0 { 0 } else { timeout_ms }
   while true {
+    if should_stop() {
+      return false
+    }
     match refresh_job(id) {
       None => return false
       Some(j) =>
@@ -357,9 +376,19 @@ fn wait_job_until(id : String, timeout_ms : Int) -> Bool {
 }
 
 ///|
-pub fn job_wait_text_sync(id : String, timeout_ms~ : Int = 30000) -> String {
-  let done = wait_job_until(id, timeout_ms)
-  let status_note = if done { "" } else { "（等待超时，作业仍在运行）\n" }
+pub fn job_wait_text_sync(
+  id : String,
+  timeout_ms~ : Int = 30000,
+  should_stop~ : () -> Bool = fn() { false },
+) -> String {
+  let done = wait_job_until(id, timeout_ms, should_stop~)
+  let status_note = if done {
+    ""
+  } else if should_stop() {
+    "（已请求停止，停止等待；作业仍在运行）\n"
+  } else {
+    "（等待超时，作业仍在运行）\n"
+  }
   status_note + job_output_text(id, max_chars=8000)
 }
 
@@ -367,11 +396,17 @@ pub fn job_wait_text_sync(id : String, timeout_ms~ : Int = 30000) -> String {
 pub async fn job_wait_text_async(
   id : String,
   timeout_ms~ : Int = 30000,
+  should_stop~ : () -> Bool = fn() { false },
 ) -> String {
   let start = js_now_ms()
   let limit = if timeout_ms < 0 { 0 } else { timeout_ms }
   let mut done = false
+  let mut stopped = false
   while true {
+    if should_stop() {
+      stopped = true
+      break
+    }
     match refresh_job(id) {
       None => return "ERROR: 作业不存在: " + id
       Some(j) =>
@@ -385,7 +420,13 @@ pub async fn job_wait_text_async(
     }
     @async.sleep(50)
   }
-  let status_note = if done { "" } else { "（等待超时，作业仍在运行）\n" }
+  let status_note = if done {
+    ""
+  } else if stopped {
+    "（已请求停止，停止等待；作业仍在运行）\n"
+  } else {
+    "（等待超时，作业仍在运行）\n"
+  }
   status_note + job_output_text(id, max_chars=8000)
 }
 

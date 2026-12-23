@@ -49,7 +49,8 @@ fn desktop_tasks_path(exe_dir : String) -> String {
 fn desktop_tasks_load(exe_dir : String) -> Array[AutomTask] {
   let tasks : Array[AutomTask] = []
   let content = @mooncoder.js_read_file(desktop_tasks_path(exe_dir))
-  if content.has_prefix("ERROR") {
+  if content.has_prefix("ERROR") ||
+    !desktop_json_depth_ok(content, MAX_JSON_DEPTH) {
     return tasks
   }
   let parsed : @json.Json? = try {

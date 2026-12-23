@@ -40,26 +40,30 @@ let computer_u32 : String =
   #|"@ } catch {}
 
 ///|
-/// 把 PowerShell 脚本编码成 -EncodedCommand 参数。
-fn computer_encode(script : String) -> String {
-  let utf16_bytes = @utf16.encode(script)
-  @base64.encode(utf16_bytes.exact_view())
-}
-
-///|
-/// 异步执行 PowerShell 脚本（返回合并输出）。
+/// 异步执行 PowerShell 脚本（返回合并输出）。直接走 powershell -EncodedCommand，
+/// 不再套一层 cmd /c，避免引号二次解析。
 async fn computer_run_async(script : String, cwd : String) -> String raise {
-  async_run_command(
-    "powershell -NoProfile -NonInteractive -EncodedCommand " + computer_encode(script),
-    cwd,
-  )
+  let r = exec_powershell_async(script, cwd~, timeout_ms=120000)
+  if r.timed_out {
+    "ERROR: 命令执行超时（120 秒）"
+  } else if r.spawn_error != "" {
+    "ERROR: " + r.spawn_error
+  } else {
+    r.combined().trim().to_owned()
+  }
 }
 
 ///|
 /// 同步执行 PowerShell 脚本（CLI 路径）。
 fn computer_run_sync(script : String, cwd : String) -> String {
-  let cmd = "powershell -NoProfile -NonInteractive -EncodedCommand " + computer_encode(script)
-  js_run_command_in(cmd, cwd)
+  let r = exec_powershell_sync(script, cwd~, timeout_ms=120000)
+  if r.timed_out {
+    "ERROR: 命令执行超时（120 秒）"
+  } else if r.spawn_error != "" {
+    "ERROR: " + r.spawn_error
+  } else {
+    r.combined().trim().to_owned()
+  }
 }
 
 ///|

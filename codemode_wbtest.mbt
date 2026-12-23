@@ -230,3 +230,21 @@ async test "code mode inherits sandbox and rule allow skips confirm" {
   assert_true(out_ok.contains("OK:"))
   assert_eq(js_read_file(test_path([base, "allowed.txt"])), "allowed-content")
 }
+
+///|
+async test "code mode stops before executing steps when cancelled" {
+  set_permission_rules([], [])
+  let base = code_mode_test_base()
+  let plan =
+    #|{"steps":[{"id":"w","tool":"write_file","arguments":{"path":"stopped.txt","content":"x"}}]}
+  let out = execute_tool_async(
+    ToolCall::make("cs1", "code_mode", plan),
+    confirm=fn(_, _) { true },
+    dangerous=[],
+    workdir=base,
+    sandbox_paths=true,
+    should_stop=fn() { true },
+  )
+  assert_true(out.contains("已请求停止"))
+  assert_true(!js_path_exists(test_path([base, "stopped.txt"])))
+}

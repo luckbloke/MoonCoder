@@ -21,13 +21,28 @@ pub fn builtin_tools() -> Array[Tool] {
   let tools : Array[Tool] = [
     Tool::make(
       "read_file",
-      "读取一个文本文件的内容。参数: path (string)",
-      "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}",
+      "读取文本文件。参数: path (string), offset (integer, 可选，起始行号，从 1 开始), limit (integer, 可选，最多读取行数，最大 2000)。省略 offset/limit 时读取全文；读取大文件或定位代码时建议指定 offset/limit，返回带行号的内容。",
+      "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\",\"description\":\"起始行号（从 1 开始）\"},\"limit\":{\"type\":\"integer\",\"description\":\"最多读取的行数（默认 200，最大 2000）\"}},\"required\":[\"path\"]}",
     ),
     Tool::make(
       "write_file",
-      "写入文本文件（整文件覆盖）。参数: path (string), content (string)",
-      "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}",
+      "写入文本文件。参数: path (string), content (string), mode (string, 可选：overwrite 覆盖写入(默认) / append 追加)。修改已有文件的小段内容优先用 edit 工具；content 很长时请分块：先用 overwrite 写第一段，再用 mode=append 追加后续段落（每段 2000~3000 字符），避免单次输出被截断。",
+      "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"overwrite\",\"append\"]}},\"required\":[\"path\",\"content\"]}",
+    ),
+    Tool::make(
+      "edit",
+      "精确替换文件中的一段文本（推荐用于修改已有文件）。参数: path (string), old_string (string, 必须与文件内容完全一致，包含空白与换行), new_string (string), replace_all (boolean, 可选，默认 false)。默认要求 old_string 在文件中唯一；出现多次时请提供更多上下文，或设置 replace_all=true。先用 read_file 确认原文。",
+      "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\",\"description\":\"true = 替换所有匹配；默认 false 要求唯一匹配\"}},\"required\":[\"path\",\"old_string\",\"new_string\"]}",
+    ),
+    Tool::make(
+      "grep",
+      "按正则表达式或字面量搜索文件内容（跨平台，不依赖 shell 引号规则）。参数: pattern (string), path (string, 可选，文件或目录，默认 \".\"), include (string, 可选，文件名 glob 过滤，如 \"*.mbt\" 或 \"*.{ts,tsx}\"), literal (boolean, 可选，默认 false，true 表示按字面量搜索), case_insensitive (boolean, 可选，默认 false), max_results (integer, 可选，默认 100，最大 1000)。返回 path:line: 内容，自动跳过 .git/node_modules/.mooncakes 等目录与二进制/超大文件。",
+      "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"include\":{\"type\":\"string\"},\"literal\":{\"type\":\"boolean\"},\"case_insensitive\":{\"type\":\"boolean\"},\"max_results\":{\"type\":\"integer\"}},\"required\":[\"pattern\"]}",
+    ),
+    Tool::make(
+      "glob",
+      "按 glob 模式递归查找文件。参数: pattern (string, 如 \"**/*.mbt\"、\"src/**/*.ts\"、\"*.md\"), path (string, 可选，搜索根目录，默认 \".\"), max_results (integer, 可选，默认 200，最大 2000)。支持 *、?、**，返回相对路径（/ 分隔），自动跳过 .git/node_modules/.mooncakes 等目录。",
+      "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"max_results\":{\"type\":\"integer\"}},\"required\":[\"pattern\"]}",
     ),
     Tool::make(
       "list_dir",
@@ -41,8 +56,8 @@ pub fn builtin_tools() -> Array[Tool] {
     ),
     Tool::make(
       "run_command",
-      "在工作目录通过 cmd.exe 执行 shell 命令，返回退出码、分离的 stdout/stderr 与耗时。参数: command (string), timeout_ms (integer, 可选，默认 120000，最大 1800000), background (boolean, 可选；true 时立即返回后台作业 id，用 job_output/job_wait/job_kill 管理)",
-      "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"超时毫秒数，默认 120000，最大 1800000\"},\"background\":{\"type\":\"boolean\",\"description\":\"true = 后台运行并返回作业 id\"}},\"required\":[\"command\"]}",
+      "通过系统 shell 执行命令，返回退出码、分离的 stdout/stderr 与耗时。Windows 默认使用系统自带 PowerShell（-EncodedCommand 传脚本，不拼接引号，默认非交互且 stdin 为空）；POSIX 使用 /bin/sh。参数: command (string), timeout_ms (integer, 可选，默认 120000，最大 1800000), background (boolean, 可选；true 时立即返回后台作业 id，用 job_output/job_wait/job_kill 管理), shell (string, 可选：Windows 默认 powershell，可显式传 cmd 使用 cmd.exe；Linux 仅 sh)。命令不会获得交互输入，需要交互的程序请改用非交互参数或后台运行。",
+      "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"超时毫秒数，默认 120000，最大 1800000\"},\"background\":{\"type\":\"boolean\",\"description\":\"true = 后台运行并返回作业 id\"},\"shell\":{\"type\":\"string\",\"enum\":[\"auto\",\"powershell\",\"cmd\",\"sh\"],\"description\":\"Windows 默认 powershell；可选 cmd；Linux 为 sh\"}},\"required\":[\"command\"]}",
     ),
     Tool::make(
       "run_script",
@@ -335,13 +350,707 @@ fn resolve_tool_path_in(p : String, cwd : String) -> String {
 }
 
 ///|
+/// 参数解析：可选整数（缺省/类型不符返回 None）。
+fn int_arg_opt(args : @json.Json, key : String) -> Int? {
+  match args {
+    @json.Object(map) =>
+      match map.get(key) {
+        Some(@json.Number(n, ..)) => Some(n.to_int())
+        _ => None
+      }
+    _ => None
+  }
+}
+
+///|
+/// 展示用路径：位于工作区内时转为相对路径（统一 / 分隔），否则原样规范化。
+fn display_tool_path(p : String, cwd : String) -> String {
+  let np = norm_path(p)
+  let nc = norm_path(cwd)
+  let rel = if nc != "" && path_within_root(cwd, p) {
+    let sep = if is_windows() { "\\" } else { "/" }
+    if np == nc {
+      ""
+    } else {
+      let base = if nc.has_suffix(sep) { nc } else { nc + sep }
+      if is_windows() {
+        if np.to_lower().has_prefix(base.to_lower()) {
+          np[base.length():].to_owned()
+        } else {
+          np
+        }
+      } else if np.has_prefix(base) {
+        np[base.length():].to_owned()
+      } else {
+        np
+      }
+    }
+  } else {
+    np
+  }
+  rel.replace_all(old="\\", new="/")
+}
+
+///|
+/// 按行拆分文本（去掉行尾 \r；末尾换行不产生额外空行）。
+fn split_text_lines(text : String) -> Array[String] {
+  let lines : Array[String] = []
+  let sb = StringBuilder()
+  for ch in text {
+    if ch == '\n' {
+      lines.push(sb.to_string())
+      sb.reset()
+    } else if ch != '\r' {
+      sb.write_char(ch)
+    }
+  }
+  let last = sb.to_string()
+  if last != "" || (text.length() > 0 && !text.has_suffix("\n")) {
+    lines.push(last)
+  }
+  lines
+}
+
+///|
+/// 读取文本文件；offset/limit 均未指定时返回原文，否则按行号切片返回。
+fn read_file_lines(
+  path : String,
+  offset_opt : Int?,
+  limit_opt : Int?,
+) -> String {
+  if !js_path_exists(path) {
+    return "ERROR: 文件不存在: " + path
+  }
+  if js_is_dir(path) {
+    return "ERROR: 路径是目录: " + path
+  }
+  let content = js_read_file(path)
+  if offset_opt is None && limit_opt is None {
+    return content
+  }
+  let lines = split_text_lines(content)
+  let total = lines.length()
+  if total == 0 {
+    return "（空文件）"
+  }
+  let start = match offset_opt {
+    Some(v) => if v < 1 { 1 } else { v }
+    None => 1
+  }
+  let limit = match limit_opt {
+    Some(v) => v.clamp(min=1, max=2000)
+    None => 200
+  }
+  if start > total {
+    return "ERROR: offset \{start} 超过文件总行数 \{total}"
+  }
+  let end = (start + limit - 1).clamp(min=start, max=total)
+  let sb = StringBuilder()
+  sb.write_string("[\{path} 行 \{start}-\{end} / 共 \{total} 行]\n")
+  let mut i = start - 1
+  while i < end {
+    sb.write_string((i + 1).to_string())
+    sb.write_string(": ")
+    sb.write_string(lines[i])
+    sb.write_char('\n')
+    i += 1
+  }
+  if end < total {
+    sb.write_string("…（还有 \{total - end} 行，可用 offset=\{end + 1} 继续读取）")
+  }
+  sb.to_string()
+}
+
+///|
+fn count_text_occurrences(text : String, needle : String) -> Int {
+  if needle == "" {
+    return 0
+  }
+  let n = text.length()
+  let m = needle.length()
+  let mut count = 0
+  let mut i = 0
+  while i + m <= n {
+    if text[i:i + m] == needle {
+      count += 1
+      i += m
+    } else {
+      i += 1
+    }
+  }
+  count
+}
+
+///|
+/// 替换字面量匹配；返回 (新文本, 替换次数)。
+fn replace_text_occurrences(
+  text : String,
+  old_s : String,
+  new_s : String,
+  all : Bool,
+) -> (String, Int) {
+  let sb = StringBuilder()
+  let n = text.length()
+  let m = old_s.length()
+  let mut pos = 0
+  let mut search = 0
+  let mut count = 0
+  while search + m <= n {
+    if text[search:search + m] == old_s {
+      if pos < search {
+        sb.write_string(text[pos:search].to_owned())
+      }
+      sb.write_string(new_s)
+      search += m
+      pos = search
+      count += 1
+      if !all {
+        break
+      }
+    } else {
+      search += 1
+    }
+  }
+  if pos < n {
+    sb.write_string(text[pos:n].to_owned())
+  }
+  (sb.to_string(), count)
+}
+
+///|
+fn edit_file_impl(
+  path : String,
+  old_s : String,
+  new_s : String,
+  replace_all : Bool,
+) -> String {
+  if old_s == "" {
+    return "ERROR: old_string 不能为空"
+  }
+  if !js_path_exists(path) {
+    return "ERROR: 文件不存在: " + path
+  }
+  if js_is_dir(path) {
+    return "ERROR: 路径是目录: " + path
+  }
+  let content = js_read_file(path)
+  if content.has_prefix("ERROR: 无法读取文件") {
+    return content
+  }
+  let mut old_use = old_s
+  let mut new_use = new_s
+  let mut count = count_text_occurrences(content, old_use)
+  // Windows 文件常见 CRLF，而模型从 read_file 行切片看到的是 LF。
+  // 精确匹配失败时按文件行尾回退一次，替换文本也保持相同行尾。
+  if count == 0 && old_s.contains("\n") && !old_s.contains("\r\n") &&
+    content.contains("\r\n") {
+    let alt_old = old_s.replace_all(old="\n", new="\r\n")
+    let alt_count = count_text_occurrences(content, alt_old)
+    if alt_count > 0 {
+      old_use = alt_old
+      new_use = new_s
+        .replace_all(old="\r\n", new="\n")
+        .replace_all(old="\n", new="\r\n")
+      count = alt_count
+    }
+  }
+  if count == 0 {
+    return "ERROR: 未找到 old_string（请先用 read_file 确认原文，包含空白与换行）"
+  }
+  if count > 1 && !replace_all {
+    return "ERROR: old_string 在文件中出现 \{count} 次，请提供更多上下文使其唯一，或设置 replace_all=true"
+  }
+  let (updated, replaced) = replace_text_occurrences(content, old_use, new_use, replace_all)
+  if !js_write_file_ok(path, updated) {
+    return "ERROR: 写入失败: " + path
+  }
+  "OK: 已修改 \{path}（替换 \{replaced} 处）"
+}
+
+///|
+fn basename_of_path(p : String) -> String {
+  let n = p.length()
+  let mut start = 0
+  let mut i = 0
+  while i < n {
+    let c = p.code_unit_at(i).to_int()
+    if c == 0x2F || c == 0x5C {
+      start = i + 1
+    }
+    i += 1
+  }
+  if start < n {
+    p[start:n].to_owned()
+  } else {
+    p
+  }
+}
+
+///|
+fn normalize_glob_pattern(pattern : String) -> String {
+  let mut p = pattern.trim().to_owned().replace_all(old="\\", new="/")
+  while p.has_prefix("./") {
+    p = p[2:].to_owned()
+  }
+  p
+}
+
+///|
+fn is_regex_meta_code(c : Int) -> Bool {
+  c == 0x5C || // \
+  c == 0x2E || // .
+  c == 0x2B || // +
+  c == 0x28 || // (
+  c == 0x29 || // )
+  c == 0x7C || // |
+  c == 0x5E || // ^
+  c == 0x24 || // $
+  c == 0x5B || // [
+  c == 0x5D || // ]
+  c == 0x7D // }
+}
+
+///|
+/// 把 glob 片段转换为正则表达式源码（支持 *、?、**、{a,b}）。
+fn glob_fragment_to_regex(pat : String) -> String {
+  let sb = StringBuilder()
+  let n = pat.length()
+  let mut i = 0
+  while i < n {
+    let c = pat.code_unit_at(i).to_int()
+    if c == 0x2A {
+      // '*'
+      if i + 1 < n && pat.code_unit_at(i + 1).to_int() == 0x2A {
+        // '**'
+        if i + 2 < n && pat.code_unit_at(i + 2).to_int() == 0x2F {
+          sb.write_string("(?:.*/)?")
+          i += 3
+        } else {
+          sb.write_string(".*")
+          i += 2
+        }
+      } else {
+        sb.write_string("[^/]*")
+        i += 1
+      }
+    } else if c == 0x3F {
+      // '?'
+      sb.write_string("[^/]")
+      i += 1
+    } else if c == 0x7B {
+      // '{a,b}'
+      let mut depth = 1
+      let mut j = i + 1
+      let mut found = -1
+      while j < n {
+        let cj = pat.code_unit_at(j).to_int()
+        if cj == 0x7B {
+          depth += 1
+        } else if cj == 0x7D {
+          depth -= 1
+          if depth == 0 {
+            found = j
+            break
+          }
+        }
+        j += 1
+      }
+      if found >= 0 {
+        let inner = pat[i + 1:found].to_owned()
+        let alts : Array[String] = []
+        let ab = StringBuilder()
+        let mut ad = 0
+        let mut k = 0
+        let in_len = inner.length()
+        while k < in_len {
+          let ck = inner.code_unit_at(k).to_int()
+          if ck == 0x7B {
+            ad += 1
+            ab.write_char('{')
+          } else if ck == 0x7D {
+            ad -= 1
+            ab.write_char('}')
+          } else if ck == 0x2C && ad == 0 {
+            alts.push(ab.to_string())
+            ab.reset()
+          } else {
+            ab.write_char(inner.code_unit_at(k).unsafe_to_char())
+          }
+          k += 1
+        }
+        alts.push(ab.to_string())
+        sb.write_string("(?:")
+        for idx, alt in alts {
+          if idx > 0 {
+            sb.write_char('|')
+          }
+          sb.write_string(glob_fragment_to_regex(alt))
+        }
+        sb.write_char(')')
+        i = found + 1
+      } else {
+        sb.write_string("\\{")
+        i += 1
+      }
+    } else if is_regex_meta_code(c) {
+      sb.write_char('\\')
+      sb.write_char(pat.code_unit_at(i).unsafe_to_char())
+      i += 1
+    } else {
+      sb.write_char(pat.code_unit_at(i).unsafe_to_char())
+      i += 1
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// 编译 glob 模式；返回 (正则, 是否只匹配文件名)。模式无 / 时只匹配 basename。
+fn compile_glob(pattern : String) -> (@string.Regex?, Bool) {
+  let pat = normalize_glob_pattern(pattern)
+  let basename_only = !pat.contains("/")
+  let src = "^(?:" + glob_fragment_to_regex(pat) + ")$"
+  let rx = try @string.Regex::Regex(src[:]) catch {
+    _ => return (None, basename_only)
+  }
+  (Some(rx), basename_only)
+}
+
+///|
+fn is_ignored_dir_name(name : String) -> Bool {
+  match name.to_lower() {
+    ".git"
+    | ".hg"
+    | ".svn"
+    | ".mooncakes"
+    | ".mooncoder"
+    | "node_modules"
+    | "__pycache__"
+    | ".venv"
+    | "venv"
+    | "target"
+    | "dist"
+    | "build"
+    | "_build"
+    | ".next"
+    | ".cache"
+    | "vendor" => true
+    _ => false
+  }
+}
+
+///|
+/// 递归收集文件相对路径（/ 分隔）；跳过常见依赖/构建目录，带深度与数量上限。
+fn collect_files(root : String, max_files : Int) -> Array[String] {
+  let out : Array[String] = []
+  let stack_abs : Array[String] = [root]
+  let stack_rel : Array[String] = [""]
+  let stack_depth : Array[Int] = [0]
+  while stack_abs.length() > 0 && out.length() < max_files {
+    let idx = stack_abs.length() - 1
+    let dir = stack_abs[idx]
+    let rel = stack_rel[idx]
+    let depth = stack_depth[idx]
+    ignore(stack_abs.pop())
+    ignore(stack_rel.pop())
+    ignore(stack_depth.pop())
+    let listing = js_list_dir(dir)
+    if listing.has_prefix("ERROR: 目录不存在或无法读取") {
+      continue
+    }
+    for entry in listing.split("\n") {
+      let name = entry.to_owned().trim().to_owned()
+      if name == "" || name == "." || name == ".." {
+        continue
+      }
+      let full = join_path(dir, name)
+      let rel_path = if rel == "" { name } else { rel + "/" + name }
+      if js_is_dir(full) {
+        if depth < 20 && !is_ignored_dir_name(name) {
+          stack_abs.push(full)
+          stack_rel.push(rel_path)
+          stack_depth.push(depth + 1)
+        }
+      } else {
+        out.push(rel_path)
+        if out.length() >= max_files {
+          break
+        }
+      }
+    }
+  }
+  out
+}
+
+///|
+fn glob_impl(
+  pattern : String,
+  search_path : String,
+  max_results : Int,
+  cwd : String,
+) -> String {
+  if pattern.trim() == "" {
+    return "ERROR: 缺少参数 pattern"
+  }
+  let root = resolve_tool_path_in(search_path, cwd)
+  if !js_path_exists(root) {
+    return "ERROR: 路径不存在: " + root
+  }
+  if !js_is_dir(root) {
+    return "ERROR: 路径不是目录: " + root
+  }
+  let (rx_opt, basename_only) = compile_glob(pattern)
+  let rx = match rx_opt {
+    Some(r) => r
+    None => return "ERROR: glob 模式无效: " + pattern
+  }
+  let files = collect_files(root, 20000)
+  let matches : Array[String] = []
+  let mut total = 0
+  for rel in files {
+    let target = if basename_only { basename_of_path(rel) } else { rel }
+    if rx.execute(target[:]) is Some(_) {
+      total += 1
+      if matches.length() < max_results {
+        matches.push(display_tool_path(join_path(root, rel), cwd))
+      }
+    }
+  }
+  if matches.length() == 0 {
+    return "未找到匹配文件（模式 \{pattern}）"
+  }
+  let sb = StringBuilder()
+  for idx, m in matches {
+    if idx > 0 {
+      sb.write_char('\n')
+    }
+    sb.write_string(m)
+  }
+  if total > matches.length() {
+    sb.write_string(
+      "\n…（共找到 \{total} 个，仅显示前 \{matches.length()} 个，可用 max_results 调整）",
+    )
+  }
+  sb.to_string()
+}
+
+///|
+fn grep_impl(
+  pattern : String,
+  search_path : String,
+  include_glob : String,
+  literal : Bool,
+  case_insensitive : Bool,
+  max_results : Int,
+  cwd : String,
+) -> String {
+  if pattern == "" {
+    return "ERROR: 缺少参数 pattern"
+  }
+  let mut regex_opt : @string.Regex? = None
+  if !literal {
+    let pat_expr = if case_insensitive { "(?i:" + pattern + ")" } else { pattern }
+    let compiled : Result[@string.Regex, String] = try {
+      Ok(@string.Regex::Regex(pat_expr[:]))
+    } catch {
+      e => Err("\{e}")
+    }
+    match compiled {
+      Ok(r) => regex_opt = Some(r)
+      Err(msg) => return "ERROR: 正则表达式无效: " + msg
+    }
+  }
+  let line_match : (String) -> Bool = if literal {
+    if case_insensitive {
+      let lp = pattern.to_lower()
+      fn(line) { line.to_lower().contains(lp) }
+    } else {
+      let p0 = pattern
+      fn(line) { line.contains(p0) }
+    }
+  } else {
+    let rx = match regex_opt {
+      Some(r) => r
+      None => return "ERROR: 正则表达式无效"
+    }
+    fn(line) { rx.execute(line[:]) is Some(_) }
+  }
+  let inc_pat = include_glob.trim().to_owned()
+  let mut include_rx : @string.Regex? = None
+  let mut include_basename = false
+  if inc_pat != "" {
+    let (rx_opt, basename_only) = compile_glob(inc_pat)
+    include_basename = basename_only
+    include_rx = match rx_opt {
+      Some(r) => Some(r)
+      None => return "ERROR: include glob 模式无效: " + include_glob
+    }
+  }
+  let include_ok = fn(rel_path : String) -> Bool {
+    match include_rx {
+      None => true
+      Some(rx) => {
+        let target = if include_basename {
+          basename_of_path(rel_path)
+        } else {
+          rel_path
+        }
+        rx.execute(target[:]) is Some(_)
+      }
+    }
+  }
+  let target = resolve_tool_path_in(search_path, cwd)
+  if !js_path_exists(target) {
+    return "ERROR: 路径不存在: " + target
+  }
+  let full_files : Array[String] = []
+  if js_is_dir(target) {
+    for rel in collect_files(target, 5000) {
+      if include_ok(rel) {
+        full_files.push(join_path(target, rel))
+      }
+    }
+  } else if include_ok(basename_of_path(target)) {
+    full_files.push(target)
+  }
+  let results : Array[String] = []
+  let mut hit_limit = false
+  for full in full_files {
+    if results.length() >= max_results {
+      hit_limit = true
+      break
+    }
+    if js_path_size(full) > 2 * 1024 * 1024 {
+      continue
+    }
+    let content = js_read_file(full)
+    if content == "" || content.has_prefix("ERROR: 无法读取文件") ||
+      content.contains("\u{0000}") {
+      continue
+    }
+    let shown = display_tool_path(full, cwd)
+    let lines = split_text_lines(content)
+    let mut line_idx = 0
+    for line in lines {
+      line_idx += 1
+      if line_match(line) {
+        if results.length() >= max_results {
+          hit_limit = true
+          break
+        }
+        let clipped = if line.length() > 400 {
+          substr_by_code(line, 0, 400) + "…"
+        } else {
+          line
+        }
+        results.push(shown + ":" + line_idx.to_string() + ": " + clipped)
+      }
+    }
+    if hit_limit {
+      break
+    }
+  }
+  if results.length() == 0 {
+    return "未找到匹配项（模式 \{pattern}）"
+  }
+  let sb = StringBuilder()
+  for idx, r in results {
+    if idx > 0 {
+      sb.write_char('\n')
+    }
+    sb.write_string(r)
+  }
+  if hit_limit {
+    sb.write_string(
+      "\n…（结果已达到 max_results=\{max_results} 上限，可能还有更多匹配）",
+    )
+  }
+  sb.to_string()
+}
+
+///|
 fn execute_builtin_tool(call : ToolCall, cwd : String, sandbox_paths~ : Bool = true) -> String {
   let args = parse_args(call.arguments)
   match call.name {
     "read_file" =>
       match string_arg(args, "path") {
-        Some(p) => read_file_safe(resolve_tool_path_in(p, cwd))
+        Some(p) => {
+          let rp = resolve_tool_path_in(p, cwd)
+          read_file_lines(rp, int_arg_opt(args, "offset"), int_arg_opt(args, "limit"))
+        }
         None => "ERROR: 缺少参数 path"
+      }
+    "edit" =>
+      match (
+        string_arg(args, "path"),
+        string_arg(args, "old_string"),
+        string_arg(args, "new_string"),
+      ) {
+        (Some(p), Some(old_s), Some(new_s)) => {
+          let rp = resolve_tool_path_in(p, cwd)
+          if sandbox_paths && !path_within_root(cwd, rp) {
+            "ERROR: 拒绝修改工作区之外的路径（工作区 " + cwd + "）: " + rp
+          } else {
+            edit_file_impl(rp, old_s, new_s, parse_bool_arg(args, "replace_all", false))
+          }
+        }
+        _ =>
+          if string_arg(args, "path") is None {
+            "ERROR: 缺少参数 path"
+          } else if string_arg(args, "old_string") is None {
+            "ERROR: 缺少参数 old_string"
+          } else {
+            "ERROR: 缺少参数 new_string"
+          }
+      }
+    "grep" =>
+      match string_arg(args, "pattern") {
+        Some(pattern) => {
+          let search_path = match string_arg(args, "path") {
+            Some(p) => p
+            None => "."
+          }
+          let rp = resolve_tool_path_in(search_path, cwd)
+          if sandbox_paths && !path_within_root(cwd, rp) {
+            "ERROR: 拒绝搜索工作区之外的路径（工作区 " + cwd + "）: " + rp
+          } else {
+            let include_glob = match string_arg(args, "include") {
+              Some(s) => s
+              None => ""
+            }
+            grep_impl(
+              pattern,
+              search_path,
+              include_glob,
+              parse_bool_arg(args, "literal", false),
+              parse_bool_arg(args, "case_insensitive", false),
+              parse_int_arg(args, "max_results", 100).clamp(min=1, max=1000),
+              cwd,
+            )
+          }
+        }
+        None => "ERROR: 缺少参数 pattern"
+      }
+    "glob" =>
+      match string_arg(args, "pattern") {
+        Some(pattern) => {
+          let search_path = match string_arg(args, "path") {
+            Some(p) => p
+            None => "."
+          }
+          let rp = resolve_tool_path_in(search_path, cwd)
+          if sandbox_paths && !path_within_root(cwd, rp) {
+            "ERROR: 拒绝搜索工作区之外的路径（工作区 " + cwd + "）: " + rp
+          } else {
+            glob_impl(
+              pattern,
+              search_path,
+              parse_int_arg(args, "max_results", 200).clamp(min=1, max=2000),
+              cwd,
+            )
+          }
+        }
+        None => "ERROR: 缺少参数 pattern"
       }
     "write_file" =>
       match (string_arg(args, "path"), string_arg(args, "content")) {
@@ -355,19 +1064,40 @@ fn execute_builtin_tool(call : ToolCall, cwd : String, sandbox_paths~ : Bool = t
             if parent != "" && !js_is_dir(parent) {
               ensure_dir(parent)
             }
-            // 先判断是否存在再写入：写成功后文件必然存在，事后判断永远为“已写入”。
-            let existed = js_path_exists(rp)
-            js_write_file(rp, c)
-            if !js_path_exists(rp) {
-              "ERROR: 写入失败（无法创建或覆盖文件）: " + rp
-            } else if existed {
-              "OK: 已写入 " + rp
+            let append = match string_arg(args, "mode") {
+              Some(m) => ascii_lower(m.trim().to_owned()) == "append"
+              None => false
+            }
+            if append {
+              if js_append_file(rp, c) {
+                "OK: 已追加 \{c.length()} 字符到 " + rp
+              } else {
+                "ERROR: 追加写入失败（无法创建或打开文件）: " + rp
+              }
             } else {
-              "OK: 已创建 " + rp
+              // 先判断是否存在再写入：写成功后文件必然存在，事后判断永远为“已写入”。
+              let existed = js_path_exists(rp)
+              js_write_file(rp, c)
+              if !js_path_exists(rp) {
+                "ERROR: 写入失败（无法创建或覆盖文件）: " + rp
+              } else if existed {
+                "OK: 已写入 " + rp
+              } else {
+                "OK: 已创建 " + rp
+              }
             }
           }
         }
-        _ => "ERROR: 缺少参数 path/content"
+        _ =>
+          if !is_valid_json_object(call.arguments) {
+            // 参数 JSON 不完整：绝大多数是 content 太长，模型单次输出 token 用尽，
+            // 参数在流式生成时被截断。给出可执行的分块写入指引，避免模型反复重试。
+            "ERROR: write_file 参数 JSON 不完整（通常是 content 太长、被模型单次输出上限截断）。请改用分块写入：先用 write_file 写第一段（每段 2000~3000 字符），后续段落用 write_file 并设置 \"mode\":\"append\" 追加。"
+          } else if string_arg(args, "path") is None {
+            "ERROR: 缺少参数 path"
+          } else {
+            "ERROR: 缺少参数 content"
+          }
       }
     "list_dir" =>
       match string_arg(args, "path") {
@@ -390,20 +1120,28 @@ fn execute_builtin_tool(call : ToolCall, cwd : String, sandbox_paths~ : Bool = t
       match string_arg(args, "command") {
         Some(c) => {
           let background = parse_bool_arg(args, "background", false)
-          match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
-            Ok(ms) =>
-              if background {
-                let jid = start_background_shell(c, cwd, ms)
-                job_started_message(jid, c)
-              } else {
-                log_append("tool run_command 开始: \{c} (timeout=\{ms}ms)")
-                let r = exec_shell_sync(c, cwd~, timeout_ms=ms)
-                log_append(
-                  "tool run_command 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
-                )
-                render_exec_result(r, cwd~)
-              }
+          let shell_arg = match string_arg(args, "shell") {
+            Some(s) => s
+            None => "auto"
+          }
+          match resolve_shell_kind(shell_arg) {
             Err(msg) => "ERROR: " + msg
+            Ok(_) =>
+              match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
+                Ok(ms) =>
+                  if background {
+                    let jid = start_background_shell(c, cwd, ms, shell=shell_arg)
+                    job_started_message(jid, c)
+                  } else {
+                    log_append("tool run_command 开始: \{c} (timeout=\{ms}ms, shell=\{shell_arg})")
+                    let r = exec_shell_sync(c, cwd~, timeout_ms=ms, shell=shell_arg)
+                    log_append(
+                      "tool run_command 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
+                    )
+                    render_exec_result(r, cwd~)
+                  }
+                Err(msg) => "ERROR: " + msg
+              }
           }
         }
         None => "ERROR: 缺少参数 command"
@@ -920,9 +1658,60 @@ pub fn describe_tool_call(name : String, args_json : String) -> String {
             } else {
               content
             }
-            "\n预览: " + clipped.replace(old="\r\n", new=" ⏎ ").replace(old="\n", new=" ⏎ ")
+            "\n预览: " +
+            clipped
+            .replace_all(old="\r\n", new=" ⏎ ")
+            .replace_all(old="\n", new=" ⏎ ")
           }
           "路径: \{p}\n内容: \{content.length()} 字符\{preview}"
+        }
+        None => "参数: \{args_json}"
+      }
+    "edit" =>
+      match string_arg(args, "path") {
+        Some(p) => {
+          let old_s = match string_arg(args, "old_string") {
+            Some(v) => v
+            None => ""
+          }
+          let new_s = match string_arg(args, "new_string") {
+            Some(v) => v
+            None => ""
+          }
+          let clip = fn(s : String) -> String {
+            let t = if s.length() > 120 { substr_by_code(s, 0, 120) + "…" } else { s }
+            t
+            .replace_all(old="\r\n", new=" ⏎ ")
+            .replace_all(old="\n", new=" ⏎ ")
+          }
+          let all_desc = if parse_bool_arg(args, "replace_all", false) {
+            "替换全部"
+          } else {
+            "要求唯一匹配"
+          }
+          "路径: \{p}（\{all_desc}）\n原文: \{clip(old_s)}\n新文: \{clip(new_s)}"
+        }
+        None => "参数: \{args_json}"
+      }
+    "grep" =>
+      match string_arg(args, "pattern") {
+        Some(pattern) => {
+          let p = match string_arg(args, "path") {
+            Some(v) => v
+            None => "."
+          }
+          "搜索: \{pattern}\n路径: \{p}"
+        }
+        None => "参数: \{args_json}"
+      }
+    "glob" =>
+      match string_arg(args, "pattern") {
+        Some(pattern) => {
+          let p = match string_arg(args, "path") {
+            Some(v) => v
+            None => "."
+          }
+          "模式: \{pattern}\n路径: \{p}"
         }
         None => "参数: \{args_json}"
       }
@@ -932,14 +1721,6 @@ pub fn describe_tool_call(name : String, args_json : String) -> String {
       } else {
         args_json
       }
-  }
-}
-
-fn read_file_safe(path : String) -> String {
-  if js_path_exists(path) {
-    js_read_file(path)
-  } else {
-    "ERROR: 文件不存在: " + path
   }
 }
 
@@ -961,6 +1742,7 @@ pub async fn execute_tool_async(
   sandbox_paths~ : Bool = false,
   rules~ : Array[PermissionRule] = [],
   policy_rules~ : Array[PermissionRule] = [],
+  should_stop~ : () -> Bool = fn() { false },
 ) -> String raise {
   let cwd = pick_cwd(workdir)
   // 集成/无人值守入口：先做工具白名单，再做路径边界（审计 P0-1）。
@@ -976,6 +1758,9 @@ pub async fn execute_tool_async(
     let maybe_path = match call.name {
       "read_file"
       | "write_file"
+      | "edit"
+      | "grep"
+      | "glob"
       | "run_script"
       | "list_dir"
       | "path_exists"
@@ -983,6 +1768,12 @@ pub async fn execute_tool_async(
       | "integration_send_file"
       | "feishu_send_file" => string_arg(pre_args, "path")
       _ => None
+    }
+    let maybe_path = if maybe_path is None &&
+      (call.name == "grep" || call.name == "glob") {
+      Some(".")
+    } else {
+      maybe_path
     }
     match maybe_path {
       Some(p) => {
@@ -1019,7 +1810,7 @@ pub async fn execute_tool_async(
     None => is_computer_tool(call.name) || call.name == "run_script"
   }
   for d in dangerous {
-    if call.name == d {
+    if call.name == d || (call.name == "edit" && d == "write_file") {
       is_dangerous = true
     }
   }
@@ -1046,20 +1837,28 @@ pub async fn execute_tool_async(
       match string_arg(args, "command") {
         Some(c) => {
           let background = parse_bool_arg(args, "background", false)
-          match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
-            Ok(ms) =>
-              if background {
-                let jid = start_background_shell(c, cwd, ms)
-                job_started_message(jid, c)
-              } else {
-                log_append("tool run_command 开始: \{c} (timeout=\{ms}ms)")
-                let r = exec_shell_async(c, cwd~, timeout_ms=ms)
-                log_append(
-                  "tool run_command 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
-                )
-                render_exec_result(r, cwd~)
-              }
+          let shell_arg = match string_arg(args, "shell") {
+            Some(s) => s
+            None => "auto"
+          }
+          match resolve_shell_kind(shell_arg) {
             Err(msg) => "ERROR: " + msg
+            Ok(_) =>
+              match parse_timeout_arg(args, if background { 1800000 } else { 120000 }) {
+                Ok(ms) =>
+                  if background {
+                    let jid = start_background_shell(c, cwd, ms, shell=shell_arg)
+                    job_started_message(jid, c)
+                  } else {
+                    log_append("tool run_command 开始: \{c} (timeout=\{ms}ms, shell=\{shell_arg})")
+                    let r = exec_shell_async(c, cwd~, timeout_ms=ms, shell=shell_arg)
+                    log_append(
+                      "tool run_command 结束 exit=\{r.exit_code} timed_out=\{r.timed_out} duration=\{r.duration_ms}ms",
+                    )
+                    render_exec_result(r, cwd~)
+                  }
+                Err(msg) => "ERROR: " + msg
+              }
           }
         }
         None => "ERROR: 缺少参数 command"
@@ -1087,7 +1886,7 @@ pub async fn execute_tool_async(
             min=0,
             max=600000,
           )
-          job_wait_text_async(id, timeout_ms=ms)
+          job_wait_text_async(id, timeout_ms=ms, should_stop~)
         }
         None => "ERROR: 缺少参数 id"
       }
@@ -1107,6 +1906,7 @@ pub async fn execute_tool_async(
         sandbox_paths~,
         rules=eff_rules,
         policy_rules=eff_policy,
+        should_stop~,
       )
     "list_dir" =>
       match string_arg(args, "path") {
@@ -1327,9 +2127,14 @@ async fn read_office_document_impl(path : String, cwd : String) -> String {
   #|}
   let escaped = ps_quote(path)
   let script = head.replace(old="<PATH>", new=escaped)
-  let utf16_bytes = @utf16.encode(script)
-  let b64 = @base64.encode(utf16_bytes.exact_view())
-  async_run_command("powershell -NoProfile -EncodedCommand " + b64, cwd)
+  let r = exec_powershell_async(script, cwd~, timeout_ms=120000)
+  if r.timed_out {
+    "ERROR: 命令执行超时（120 秒）"
+  } else if r.spawn_error != "" {
+    "ERROR: " + r.spawn_error
+  } else {
+    r.combined().trim().to_owned()
+  }
   }
   let cut = if out.length() > 50002 { 50002 } else { out.length() }
   let trimmed = if out.length() > 50002 {
@@ -1348,9 +2153,13 @@ async fn read_office_document_impl(path : String, cwd : String) -> String {
 ///|
 /// 旧接口：返回合并后的纯文本输出（供 Office 读取 / computer-use / 插件复用），
 /// 超时与失败文案保持原样；新工具路径直接用 `exec_shell_async` + `render_exec_result`。
-async fn async_run_command(cmd : String, cwd : String) -> String raise {
+async fn async_run_command(
+  cmd : String,
+  cwd : String,
+  shell~ : String = "auto",
+) -> String raise {
   log_append("tool 命令开始: \{cmd}")
-  let r = exec_shell_async(cmd, cwd~, timeout_ms=120000)
+  let r = exec_shell_async(cmd, cwd~, timeout_ms=120000, shell~)
   if r.timed_out {
     log_append("tool 命令超时(120s): \{cmd}")
     return "ERROR: 命令执行超时（120 秒）"

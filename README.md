@@ -2,7 +2,8 @@
 
 用 [MoonBit](https://www.moonbitlang.com) 编写的 AI Agent 客户端 —— DeepSeek Harness 风格聊天界面的 MoonBit 原生实现，附带同内核的命令行版本。
 
-- **agent 循环**：多轮工具调用（list_dir / read_file / write_file / path_exists / run_command），危险操作弹窗授权
+- **agent 循环**：多轮工具调用（list_dir / read_file（支持 offset/limit 行切片）/ write_file / edit 精确替换 / grep 内容搜索 / glob 文件名搜索 / path_exists / run_command / run_script），危险操作弹窗授权；工具执行异常也会生成配对 ToolResult，取消时及时跳过并结束等待
+- **Windows 系统集成**：`run_command` 与后台作业默认使用系统自带 PowerShell（脚本经 `-EncodedCommand` 以 UTF-16LE 传递，避免 cmd 拼接与单双引号转义错误），仍可传 `shell:"cmd"` 兼容 cmd 专用语法；子进程非交互、stdin 为空并带超时/取消
 - **权限规则**：`permissions.rules` / 工作区 `.mooncoder\permissions.json` / 组织 Policies，`allow|ask|deny <tool> <pattern>` 按最后命中生效，设置 → 权限 可直接图形化增删
 - **后台作业**：`run_command` / `run_script` 支持 `background:true` 返回 `job_id`，`job_output` / `job_wait` / `job_kill` / `job_list` 管理；桌面端约 64ms 轮询并每个作业只通知一次完成
 - **受控 Code Mode**：`code_mode` 用 JSON 计划编排已注册工具（`{{step_id}}` 引用前序输出），默认最多 50 步、`max_steps` 可调至 200；继承沙箱、白名单、确认与权限规则

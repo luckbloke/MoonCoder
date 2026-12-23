@@ -68,7 +68,7 @@ pub fn encode_messages(messages : Array[Msg]) -> String {
             "{\"id\":" + json_escape(tc.id) +
             ",\"type\":\"function\",\"function\":{\"name\":" +
             json_escape(tc.name) + ",\"arguments\":" +
-            json_escape(tc.arguments) + "}}",
+            json_escape(sanitize_tool_arguments(tc.arguments)) + "}}",
           )
         }
         buf.write_string("]}")

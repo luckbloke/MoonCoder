@@ -220,3 +220,41 @@ test "瞬时错误：HTTP 502 / 上游账号池失败可重试" {
   assert_false(is_transient_error(bad))
   assert_eq(collaboration_error_hint(bad), "")
 }
+
+///|
+async test "agent_step_async still records a result when stopped before tool execution" {
+  set_permission_rules([], [])
+  let base = test_tmp_base("mooncoder-agent-stop")
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  let resp =
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"should-not-exist.txt\\\",\\\"content\\\":\\\"x\\\"}\"}}]}}]}"
+  let working : Array[Msg] = []
+  let results : Array[String] = []
+  let step = agent_step_async(
+    cfg,
+    working,
+    resp,
+    on_tool=fn(_, _) { () },
+    on_tool_result=fn(r) { results.push(r) },
+    confirm=fn(_, _) { true },
+    dangerous=[],
+    workdir=base,
+    sandbox_paths=true,
+    should_stop=fn() { true },
+  )
+  match step {
+    Ok(_) => ()
+    Err(e) => fail("unexpected step error: " + e)
+  }
+  assert_eq(results.length(), 1)
+  assert_true(results[0].contains("已请求停止"))
+  assert_true(!js_path_exists(test_path([base, "should-not-exist.txt"])))
+  let mut tool_results = 0
+  for m in working {
+    match m {
+      Msg::ToolResult(_, _, _) => tool_results += 1
+      _ => ()
+    }
+  }
+  assert_eq(tool_results, 1)
+}

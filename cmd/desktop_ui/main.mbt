@@ -1083,7 +1083,8 @@ fn desktop_load_ui_raw(exe_dir : String) -> UiPrefs {
     debug_log: false,
   }
   let content = @mooncoder.js_read_file(path)
-  if content.has_prefix("ERROR") {
+  if content.has_prefix("ERROR") ||
+    !desktop_json_depth_ok(content, MAX_JSON_DEPTH) {
     return prefs
   }
   let parsed : @json.Json = try @json.parse(content) catch {
@@ -1696,12 +1697,26 @@ fn desktop_collect_children(
   collapsed : Map[Int, Bool],
   expand_all : Bool,
   out : Array[(Int, Int)],
+  visited : Map[Int, Bool],
 ) -> Unit {
+  // 防御性上限：即使运行期数据被外部因素破坏成环/超深，也绝不无限递归。
+  if depth > 64 || out.length() >= 5000 {
+    return
+  }
   for i, s in sessions {
-    if s.parent == pid {
+    if s.parent == pid && !desktop_map_has_int(visited, i) {
+      visited.set(i, true)
       out.push((i, depth))
       if expand_all || !desktop_sidebar_collapsed(collapsed, s.id) {
-        desktop_collect_children(sessions, s.id, depth + 1, collapsed, expand_all, out)
+        desktop_collect_children(
+          sessions,
+          s.id,
+          depth + 1,
+          collapsed,
+          expand_all,
+          out,
+          visited,
+        )
       }
     }
   }
@@ -1715,18 +1730,30 @@ fn desktop_sidebar_tree(
   expand_all : Bool,
 ) -> Array[(Int, Int)] {
   let order : Array[(Int, Int)] = []
+  let visited : Map[Int, Bool] = Map([])
   for i, s in sessions {
-    if s.parent == 0 {
+    if s.parent == 0 && !desktop_map_has_int(visited, i) {
+      visited.set(i, true)
       order.push((i, 0))
       // 父会话折叠时整棵子树都不收集（否则 caret 变了但子会话还在）。
       if expand_all || !desktop_sidebar_collapsed(collapsed, s.id) {
-        desktop_collect_children(sessions, s.id, 1, collapsed, expand_all, order)
+        desktop_collect_children(
+          sessions,
+          s.id,
+          1,
+          collapsed,
+          expand_all,
+          order,
+          visited,
+        )
       }
     }
   }
   // 孤立子会话（父已不存在）仍按根级别显示，避免会话“消失”。
   for i, s in sessions {
-    if s.parent != 0 && desktop_session_index_in(sessions, s.parent) < 0 {
+    if s.parent != 0 && desktop_session_index_in(sessions, s.parent) < 0 &&
+      !desktop_map_has_int(visited, i) {
+      visited.set(i, true)
       order.push((i, 0))
     }
   }
@@ -2230,7 +2257,8 @@ priv struct DesktopCtx {
   last_resize_ms : Ref[Double] // 最近一次 Resized 时间戳
   err_dumped : Ref[Bool] // present 失败时一次性导出诊断
   present_busy_seen : Ref[Int] // 距上次打日志累计的 present busy 次数
-  present_busy_last_ms : Ref[Double] // 上次记录 present busy 的时间戳
+  present_busy_last_ms : Ref[Double] // 上次记录 present busy 的时间
+  present_retry_at : Ref[Double] // 非 busy present 失败后的下次重试时间（避免黑屏定格/空转）戳
   ime_logged : Ref[Bool] // IME FFI 异常返回只记一次日志
   blink_phase : Ref[Int] // 输入光标闪烁相位（驱动重绘）
   input_drag : Ref[Bool] // 输入框内拖动选择
@@ -3302,34 +3330,84 @@ fn desktop_update_cursor(ctx : DesktopCtx) -> Unit {
 }
 
 ///|
-/// Sanitize one line of text for the gpui legacy ABI / DirectWrite raster:
-/// - 控制字符（\n \r \0 \t 及 U+2028/2029）→ 空格（present UNSUPPORTED）
-/// - emoji / 变体选择符 / ZWJ（彩色字体回退 → UNSUPPORTED_COLOR）→ 删除
-fn desktop_sanitize_line(s : String) -> String {
+/// present 遇到 DirectWrite UNSUPPORTED（缺字形/彩色字形等）时切到仅 ASCII
+/// 文本兜底，保证任何环境下至少还能显示界面骨架而不是整窗白屏。
+let g_text_ascii_fallback : Ref[Bool] = Ref(false)
+
+///|
+/// 单行文本可安全栅格化的字符白名单（Segoe UI + 中文回退字体、单色字形）。
+/// DirectWrite 只要遇到一个缺字形（glyph index 0）或彩色字形，整帧 present
+/// 就会返回 unsupported_capability 导致白屏。因此不放行私有区、非 BMP、
+/// 未分配码位、emoji 和组合控制符。
+fn desktop_char_displayable(code : Int) -> Bool {
+  // ASCII 可打印 + Latin-1（含 · ± × 等）
+  (code >= 0x20 && code <= 0x7E) ||
+  (code >= 0xA0 && code <= 0xFF) ||
+  // General Punctuation：“ ” … — – • 等
+  (code >= 0x2010 && code <= 0x2027) ||
+  // 界面箭头 / 数学符号 / 图标（cmd/desktop_ui 源码里实际用到的字符）
+  code == 0x2139 ||
+  (code >= 0x2190 && code <= 0x2193) ||
+  code == 0x21B0 ||
+  code == 0x21B5 ||
+  code == 0x21BB ||
+  code == 0x21C4 ||
+  code == 0x2212 ||
+  code == 0x221E ||
+  code == 0x2264 ||
+  code == 0x2265 ||
+  code == 0x2295 ||
+  code == 0x22EF ||
+  code == 0x2302 ||
+  code == 0x2315 ||
+  (code >= 0x23F1 && code <= 0x23F3) ||
+  code == 0x23F9 ||
+  // Geometric Shapes（▤ ▸ ▾ ◇ ◈ ○ ● 等）
+  (code >= 0x25A0 && code <= 0x25FF) ||
+  code == 0x2630 ||
+  code == 0x2699 ||
+  code == 0x26A0 ||
+  code == 0x26F6 ||
+  code == 0x270E ||
+  code == 0x2713 ||
+  code == 0x2715 ||
+  code == 0x2726 ||
+  code == 0x27A4 ||
+  code == 0x27F3 ||
+  // CJK 标点、汉字、全角符号（中文回退字体）
+  (code >= 0x3000 && code <= 0x303F) ||
+  (code >= 0x4E00 && code <= 0x9FFF) ||
+  (code >= 0xFF00 && code <= 0xFFEF)
+}
+
+///|
+fn desktop_sanitize_line_impl(s : String, ascii_only : Bool) -> String {
   let sb = StringBuilder()
   for ch in s {
     let c : Char = ch
     let code = c.to_int()
-    let bad = code == 0 ||
-      code == 0x0A ||
-      code == 0x0D ||
-      code == 0x09 ||
-      code == 0x2028 ||
-      code == 0x2029 ||
-      code >= 0x1F000 ||
-      code == 0xFE0E ||
-      code == 0xFE0F ||
-      code == 0x200D ||
-      code == 0x20E3
-    if bad {
-      if code == 0x0A || code == 0x0D || code == 0x09 {
-        sb.write_char(' ')
+    if code == 0x0A || code == 0x0D || code == 0x09 {
+      sb.write_char(' ')
+    } else if ascii_only {
+      if code >= 0x20 && code <= 0x7E {
+        sb.write_char(ch)
       }
-    } else {
+    } else if desktop_char_displayable(code) {
       sb.write_char(ch)
     }
   }
   sb.to_string()
+}
+
+///|
+/// Sanitize one line of text for the gpui legacy ABI / DirectWrite raster:
+/// - 控制字符（\n \r \0 \t 及 U+2028/2029）→ 空格（present UNSUPPORTED）
+/// - emoji / 变体选择符 / ZWJ（彩色字体回退 → UNSUPPORTED_COLOR）→ 删除
+/// - 私有区（U+E000..U+F8FF，损坏文件/二进制读取结果里常见）→ 删除，
+///   否则缺字形导致整帧 present 失败。
+/// - 白名单之外的非常用字符 → 删除
+fn desktop_sanitize_line(s : String) -> String {
+  desktop_sanitize_line_impl(s, g_text_ascii_fallback.val)
 }
 
 ///|
@@ -3583,8 +3661,8 @@ fn desktop_diag_text(label : String, idx : Int, size : Double) -> Unit {
 
 ///|
 fn desktop_present(ctx : DesktopCtx) -> Unit {
-  let snapshot = desktop_scene(ctx)
-  let items = snapshot.items()
+  let mut snapshot = desktop_scene(ctx)
+  let mut items = snapshot.items()
   // Self-diagnostics are expensive (full item scan + string checks), so only
   // run them during the first few frames of a session.
   if ctx.poll_count.val <= 3 {
@@ -3606,11 +3684,34 @@ fn desktop_present(ctx : DesktopCtx) -> Unit {
     }
     @mooncoder.log_debug("present 诊断: items=\{items.length()} text=\{text_count} max_font=\{max_font} scale=\{snapshot.scale()}")
   }
-  match ctx.host.present(ctx.window, snapshot) {
-    Ok(_) =>
+  let mut result = ctx.host.present(ctx.window, snapshot)
+  let mut need_ascii_fallback = false
+  match result {
+    Err(err) =>
+      if err.code().label() == "unsupported_capability" &&
+        !g_text_ascii_fallback.val {
+        need_ascii_fallback = true
+      }
+    Ok(_) => ()
+  }
+  if need_ascii_fallback {
+    // DirectWrite 整帧栅格失败（缺字形 / 彩色字形等）时的最后兜底：切到仅
+    // ASCII 文本重建当前帧并立即重试，避免整个窗口永久白屏。
+    g_text_ascii_fallback.val = true
+    @mooncoder.log_append(
+      "present unsupported_capability: 切换 ASCII 文本兜底并重试",
+    )
+    snapshot = desktop_scene(ctx)
+    items = snapshot.items()
+    result = ctx.host.present(ctx.window, snapshot)
+  }
+  match result {
+    Ok(_) => {
+      ctx.present_retry_at.val = 0.0
       if ctx.poll_count.val <= 1 {
         @mooncoder.log_debug("present OK (items=\{items.length()})")
       }
+    }
     Err(e) => {
       let label = e.code().label()
       // Busy = 上一帧仍在渲染管线中：保留 dirty，下个 poll 重试，不丢帧。
@@ -3629,6 +3730,11 @@ fn desktop_present(ctx : DesktopCtx) -> Unit {
           ctx.present_busy_last_ms.val = now
         }
       } else {
+        // 非 busy 失败也必须重试：之前失败后 dirty 被清掉，窗口会永久停在黑屏。
+        // 500ms 退避避免持续失败时空转 / 刷日志。
+        let now = @mooncoder.js_now_ms()
+        ctx.dirty.val = true
+        ctx.present_retry_at.val = now + 500.0
         @mooncoder.log_append("present err: \{e.operation()} \{label}")
         if ctx.poll_count.val > 0 {
           // 每次 present 失败都记录（Bug B：黑色矩形渲染损坏的现场证据）
@@ -7623,7 +7729,12 @@ fn desktop_permission_rules_for(
 ///|
 /// 危险操作确认（全局串行）：并行执行者 / 后台会话可能同时请求确认，
 /// 单一 pending_confirm 槽位若被覆盖，前一个确认会永远等不到结果而卡住。
-async fn desktop_confirm_tool(ctx : DesktopCtx, name : String, args : String) -> Bool {
+async fn desktop_confirm_tool(
+  ctx : DesktopCtx,
+  name : String,
+  args : String,
+  cancelled~ : () -> Bool = fn() { false },
+) -> Bool {
   // 完全权限：不再逐个弹窗确认（用户已在输入区显式授权）。
   if !desktop_sandbox_paths(ctx) {
     @mooncoder.log_append("confirm \{name}: 完全权限模式，直接放行")
@@ -7634,10 +7745,11 @@ async fn desktop_confirm_tool(ctx : DesktopCtx, name : String, args : String) ->
     return true
   }
   // 排队：同一时刻只展示一个确认弹窗，避免并行执行者互相覆盖。
-  while ctx.confirm_lock.val && !ctx.done.val {
+  while ctx.confirm_lock.val && !ctx.done.val && !cancelled() {
     @async.sleep(50)
   }
-  if ctx.done.val {
+  if ctx.done.val || cancelled() {
+    @mooncoder.log_append("confirm \{name}: 已停止，放弃确认")
     return false
   }
   // 排队期间可能有别的任务选择“总是允许”，拿到锁后重新检查。
@@ -7662,9 +7774,15 @@ async fn desktop_confirm_tool(ctx : DesktopCtx, name : String, args : String) ->
   desktop_repaint(ctx)
   // All MoonBit code runs on the main thread under the gpui-driven external
   // event loop, so sleeping here lets pointer events flow and the UI writes
-  // `decision` — the agent task just suspends.
-  while decision.val == 0 && !ctx.done.val {
+  // `decision` — the agent task just suspends. 用户停止或会话删除时立即结束等待，
+  // 避免确认弹窗把 agent 永久挂住。
+  while decision.val == 0 && !ctx.done.val && !cancelled() {
     @async.sleep(50)
+  }
+  if decision.val == 0 && (ctx.done.val || cancelled()) {
+    @mooncoder.log_append("confirm \{name}: 等待确认期间已停止，视为拒绝")
+    desktop_repaint(ctx)
+    return false
   }
   if decision.val == 2 {
     ctx.session_allow.val.set(name, true)
@@ -8053,6 +8171,7 @@ async fn desktop_run_multi_agent(
       executors=ctx.ui.val.executors,
       planner_tool_rounds=ctx.ui.val.planner_tool_rounds,
       tool_rounds=ctx.ui.val.tool_rounds,
+      context_tokens=desktop_ctx_int(ctx.ui.val.context, "context_window"),
     ),
     should_stop=origin_stop,
     on_stage=fn(name, desc) {
@@ -8203,7 +8322,7 @@ async fn desktop_run_multi_agent(
     rules=perm_rules,
     policy_rules=policy_rules,
     confirm=async fn(name, args) {
-      desktop_confirm_tool(ctx, name, args)
+      desktop_confirm_tool(ctx, name, args, cancelled=origin_stop)
     },
   )
 }
@@ -8682,12 +8801,18 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             image_paths=image_paths,
             workdir=task_workdir,
             max_rounds=ctx.ui.val.tool_rounds,
+            context_tokens=desktop_ctx_int(ctx.ui.val.context, "context_window"),
             sandbox_paths=desktop_sandbox_paths(ctx),
             rules=single_rules,
             policy_rules=single_policy_rules,
             confirm=async fn(name, args) {
               // session-level "always allow" list (memory only)
-              desktop_confirm_tool(ctx, name, args)
+              desktop_confirm_tool(
+                ctx,
+                name,
+                args,
+                cancelled=origin_stop_requested,
+              )
             },
           )
         }
@@ -10170,6 +10295,10 @@ fn desktop_present_if_dirty(ctx : DesktopCtx) -> Unit {
     return
   }
   if ctx.dirty.val {
+    // 非 busy present 失败后的退避窗口：保持 dirty，到点自动重试，避免黑屏定格。
+    if @mooncoder.js_now_ms() < ctx.present_retry_at.val {
+      return
+    }
     // B: resize 风暴节流 — 拖动中最多 ~12fps 重建，静默 100ms 后补一帧
     if ctx.resize_pending.val && @mooncoder.js_now_ms() - ctx.last_resize_ms.val < 100.0 {
       mc_ui_wake()
@@ -10302,7 +10431,10 @@ fn desktop_present_if_dirty(ctx : DesktopCtx) -> Unit {
       }
       Err(_) => ctx.done.val = true
     }
-    ctx.dirty.val = false
+    // present 失败会设置未来的重试时间；此时保留 dirty，到点再重试。
+    if @mooncoder.js_now_ms() >= ctx.present_retry_at.val {
+      ctx.dirty.val = false
+    }
   }
 }
 
@@ -10469,7 +10601,12 @@ pub async fn desktop_main(host : &DesktopHost) -> Unit {
     "未检测到 API key（ZAI_CODING_CN_API_KEY 等），可用 /key <key> 设置"
   }
   let theme = desktop_theme_by_name(prefs.theme)
-  let (sessions, active_session) = desktop_load_sessions()
+  let (sessions, active_loaded) = desktop_load_sessions()
+  let active_session = if active_loaded < 0 || active_loaded >= sessions.length() {
+    0
+  } else {
+    active_loaded
+  }
   // 工作区路径：优先使用真实进程 cwd（即启动时的当前目录），避免继承来的
   // 陈旧 %CD% 环境变量导致「工作区」与实际 list_dir / 插件扫描不一致。
   let proc_cwd = @mooncoder.js_get_cwd()
@@ -10564,6 +10701,7 @@ pub async fn desktop_main(host : &DesktopHost) -> Unit {
     err_dumped: Ref(false),
     present_busy_seen: Ref(0),
     present_busy_last_ms: Ref(0.0),
+    present_retry_at: Ref(0.0),
     ime_logged: Ref(false),
     blink_phase: Ref(-1),
     input_drag: Ref(false),

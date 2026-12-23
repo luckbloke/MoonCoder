@@ -230,6 +230,9 @@ pub extern "C" fn quit_code(code : Int) -> Unit = "exit"
 // ---- files ----
 
 /// 二进制读取整个文件（供图片附件 base64 编码用）。失败返回 None。
+/// 读取整个文件的字节上限：防止损坏/异常巨大的文件一次性分配把进程拖死。
+const READ_FILE_MAX_BYTES : Int64 = 134217728L // 128 MiB
+
 pub fn js_read_file_bytes(path : String) -> Bytes? {
   let f = fopen_utf8(path, "rb")
   if f == 0L {
@@ -241,6 +244,10 @@ pub fn js_read_file_bytes(path : String) -> Bytes? {
   if size <= 0L {
     let _ = c_fclose(f)
     return Some(Bytes::make(0, b'\x00'))
+  }
+  if size > READ_FILE_MAX_BYTES {
+    let _ = c_fclose(f)
+    return None
   }
   let buf : FixedArray[Byte] = FixedArray::make(size.to_int(), b'\x00')
   let _ = c_fread(buf, 1, size.to_int(), f)
@@ -259,6 +266,10 @@ fn read_whole_file(path : String) -> String? {
   if size <= 0L {
     let _ = c_fclose(f)
     return Some("")
+  }
+  if size > READ_FILE_MAX_BYTES {
+    let _ = c_fclose(f)
+    return None
   }
   let buf : FixedArray[Byte] = FixedArray::make(size.to_int() + 1, b'\x00')
   let _ = c_fread(buf, 1, size.to_int(), f)
@@ -639,11 +650,12 @@ pub fn js_read_file(path : String) -> String {
   }
 }
 
-pub fn js_write_file(path : String, content : String) -> Unit {
+/// 写文件并返回是否完整成功（打开 / 写入 / 关闭任一失败都返回 false）。
+pub fn js_write_file_ok(path : String, content : String) -> Bool {
   let f = fopen_utf8(path, "wb")
   if f == 0L {
     log_append("js_write_file 打开失败: " + path)
-    return
+    return false
   }
   let data = @utf8.encode(content)
   let buf = data.to_fixedarray()
@@ -652,21 +664,45 @@ pub fn js_write_file(path : String, content : String) -> Unit {
     let written = c_fwrite(buf, 1, data.length(), f)
     ok = written == data.length()
   }
-  let _ = c_fclose(f)
+  let closed = c_fclose(f)
+  if closed != 0 {
+    ok = false
+  }
   if !ok {
     log_append("js_write_file 写入失败: " + path)
   }
+  ok
+}
+
+pub fn js_write_file(path : String, content : String) -> Unit {
+  ignore(js_write_file_ok(path, content))
+}
+
+///|
+/// 原子写（带成功结果）：先写同目录 tmp 文件，再替换目标。
+/// tmp 写失败时绝不 rename，避免把旧的有效文件覆盖成半截内容。
+pub fn js_write_file_atomic_checked(path : String, content : String) -> Bool {
+  if !js_write_file_ok(path + ".tmp", content) {
+    return false
+  }
+  let moved = c_move_file_replace(cstr(path + ".tmp"), cstr(path))
+  if moved != 0 {
+    return true
+  }
+  log_append("atomic rename 失败，回退覆盖写: " + path)
+  js_write_file_ok(path, content)
 }
 
 ///|
 /// 原子写：先写同目录 tmp 文件，再替换目标。
 pub fn js_write_file_atomic(path : String, content : String) -> Unit {
-  js_write_file(path + ".tmp", content)
-  let moved = c_move_file_replace(cstr(path + ".tmp"), cstr(path))
-  if moved == 0 {
-    log_append("atomic rename 失败，回退覆盖写: " + path)
-    js_write_file(path, content)
-  }
+  ignore(js_write_file_atomic_checked(path, content))
+}
+
+///|
+/// 移动/重命名文件（覆盖目标）。用于把损坏的会话文件隔离备份。
+pub fn js_rename_file(src : String, dst : String) -> Bool {
+  c_move_file_replace(cstr(src), cstr(dst)) != 0
 }
 
 ///|
@@ -806,7 +842,7 @@ fn picker_scratch_dir() -> String {
 ///|
 /// 转义 PowerShell 单引号字符串内容（' → ''）。
 fn ps_single_quote_escape(s : String) -> String {
-  s.replace(old="'", new="''")
+  s.replace_all(old="'", new="''")
 }
 
 pub fn js_http_post(url : String, body : String, api_key : String) -> String {

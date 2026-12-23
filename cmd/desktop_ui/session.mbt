@@ -22,7 +22,7 @@ let g_sessions_write_path : Ref[String] = Ref("")
 priv struct Session {
   mut title : String
   msgs : Array[ChatMsg]
-  id : Int // 会话唯一标识（防御纵深：流式任务绑定发起时的会话 id）
+  mut id : Int // 会话唯一标识（防御纵深：流式任务绑定发起时的会话 id）
   mut generating : Bool // 每会话独立生成状态（替代全局 busy）
   mut stop_requested : Bool // ⏹ 停止标志（流式循环检查点安全退出）
   mut parent : Int // 0 = 根会话；否则为父会话 id（多智能体子会话）
@@ -249,15 +249,25 @@ fn desktop_serialize_sessions(
 /// 原子写（tmp + MoveFileExW）保证中途崩溃不损坏 sessions.json；
 /// 写完顺手清空增量日志并重置内存影子，保证「快照 + 日志」不重复计入。
 fn desktop_save_sessions(sessions : Array[Session], active : Int) -> Unit {
-  @mooncoder.js_write_file_atomic(
-    g_sessions_write_path.val,
+  let path = g_sessions_write_path.val
+  if path == "" {
+    return
+  }
+  let ok = @mooncoder.js_write_file_atomic_checked(
+    path,
     desktop_serialize_sessions(sessions, active, jq=g_journal_seq.val),
   )
+  if !ok {
+    @mooncoder.log_append("保存会话快照失败（保留原文件与增量日志）: " + path)
+    return
+  }
   let jp = desktop_journal_path()
   if jp != "" {
     // 用「写空」而不是删除：删除可能因文件被占用失败，一旦失败就会在重放时
-    // 二次应用增量（正文重复）。写空一定成功且语义明确。
-    @mooncoder.js_write_file_atomic(jp, "")
+    // 二次应用增量（正文重复）。写空失败也没关系：快照里的 jq 会让重放跳过旧行。
+    if !@mooncoder.js_write_file_atomic_checked(jp, "") {
+      @mooncoder.log_append("清空增量日志失败（下次重放会按 jq 幂等跳过）: " + jp)
+    }
   }
   g_journal_ops.val = 0
   desktop_shadow_rebuild(sessions, active)
@@ -706,6 +716,201 @@ fn desktop_persist_incremental(sessions : Array[Session], active : Int) -> Unit 
 }
 
 ///|
+/// 从 JSON 对象里读一个受范围约束的整数。
+/// 损坏文件里的 id/active 可能是 1e300、负数或 NaN 边界值，直接 to_int 会
+/// 饱和/溢出，后续下标或自增就可能越界；统一走这里做有限性 + 范围校验。
+fn desktop_json_int_in(
+  mm : Map[String, @json.Json],
+  key : String,
+  default : Int,
+  min : Int,
+  max : Int,
+) -> Int {
+  match mm.get(key) {
+    Some(@json.Number(n, ..)) =>
+      if n >= min.to_double() && n <= max.to_double() {
+        n.to_int()
+      } else {
+        default
+      }
+    _ => default
+  }
+}
+
+///|
+/// 限制最大嵌套深度的轻量预检：@json.parse 递归下降，损坏文件里几千层
+/// `[[[[...` 会直接栈溢出把进程带走，进解析器前先拦掉。
+fn desktop_json_depth_ok(content : String, max_depth : Int) -> Bool {
+  let mut depth = 0
+  let mut in_str = false
+  let mut escaped = false
+  for ch in content {
+    let c = ch.to_int()
+    if in_str {
+      if escaped {
+        escaped = false
+      } else if c == 0x5C {
+        escaped = true
+      } else if c == 0x22 {
+        in_str = false
+      }
+    } else if c == 0x22 {
+      in_str = true
+    } else if c == 0x7B || c == 0x5B {
+      depth += 1
+      if depth > max_depth {
+        return false
+      }
+    } else if c == 0x7D || c == 0x5D {
+      if depth > 0 {
+        depth -= 1
+      }
+    }
+  }
+  true
+}
+
+///|
+/// 损坏文件防护上限（防御性兜底，正常会话远达不到）：
+/// 超大文件 / 超多会话 / 单会话超多消息 / 异常 id。
+const MAX_SESSIONS_FILE_BYTES : Int = 64 * 1024 * 1024
+const MAX_JOURNAL_FILE_BYTES : Int = 32 * 1024 * 1024
+const MAX_SESSIONS_LOAD : Int = 2000
+const MAX_MSGS_PER_SESSION_LOAD : Int = 20000
+const MAX_SESSION_ID : Int = 2000000000
+const MAX_JSON_DEPTH : Int = 200
+
+///|
+fn desktop_map_has_int(m : Map[Int, Bool], key : Int) -> Bool {
+  match m.get(key) {
+    Some(_) => true
+    None => false
+  }
+}
+
+///|
+/// 校验并修复会话数组必须满足的图不变量（加载快照 / 重放日志之后都调用）：
+///   - 会话 id 必须是正数且唯一（重复 / 非法 id 重新发号）
+///   - 消息 mid 在会话内唯一且为正
+///   - parent 必须指向存在的会话、不能指向自己、不能成环
+///   - compressed_upto 必须落在 [0, msgs.length()]
+/// 损坏的 sessions.json 一旦带出自环/环/重复 id，侧栏树递归会无限递归，
+/// 启动阶段直接卡死在首帧之前（表现为窗口黑屏、程序僵死）。
+fn desktop_sanitize_sessions(sessions : Array[Session]) -> Bool {
+  let mut changed = false
+  // 1) 先找最大合法 id，保证新分配的 id 不与已有合法 id 冲突。
+  let mut max_id = 0
+  for s in sessions {
+    if s.id > max_id && s.id <= MAX_SESSION_ID {
+      max_id = s.id
+    }
+  }
+  if g_session_id_next.val <= max_id || g_session_id_next.val <= 0 ||
+    g_session_id_next.val > MAX_SESSION_ID {
+    g_session_id_next.val = if max_id < MAX_SESSION_ID { max_id + 1 } else { 1 }
+  }
+  // 2) 非法 / 重复 id 重新发号，并保证发号器始终大于所有已用 id。
+  let seen : Map[Int, Bool] = Map([])
+  for s in sessions {
+    let bad_id = s.id <= 0 || s.id > MAX_SESSION_ID || desktop_map_has_int(seen, s.id)
+    if bad_id {
+      let mut nid = g_session_id_next.val
+      let mut tries = 0
+      while (nid <= 0 || nid > MAX_SESSION_ID || desktop_map_has_int(seen, nid)) &&
+        tries < 1000000 {
+        nid += 1
+        if nid > MAX_SESSION_ID {
+          nid = 1
+        }
+        tries += 1
+      }
+      s.id = nid
+      changed = true
+    }
+    seen.set(s.id, true)
+    if s.id >= g_session_id_next.val && s.id < MAX_SESSION_ID {
+      g_session_id_next.val = s.id + 1
+    }
+  }
+  // 保证后续 desktop_session_new 发出的 id 一定未被占用（含 id 恰好为上限的情况）。
+  let mut next_id = g_session_id_next.val
+  if next_id <= 0 || next_id > MAX_SESSION_ID {
+    next_id = 1
+  }
+  let mut id_tries = 0
+  while desktop_map_has_int(seen, next_id) && id_tries < 1000000 {
+    next_id += 1
+    if next_id > MAX_SESSION_ID {
+      next_id = 1
+    }
+    id_tries += 1
+  }
+  g_session_id_next.val = next_id
+  // 3) parent 指向不存在的会话 / 自己 → 归零。
+  for s in sessions {
+    if s.parent != 0 && (s.parent == s.id || !desktop_map_has_int(seen, s.parent)) {
+      s.parent = 0
+      changed = true
+    }
+  }
+  // 4) 打断所有父链环：沿 parent 最多走 n 步仍到不了 0，说明所在链成环，
+  //    把当前节点的 parent 归零即可打破环（后续节点再走就会正常终止）。
+  let n = sessions.length()
+  for s in sessions {
+    if s.parent != 0 {
+      let mut cur = s.parent
+      let mut hops = 0
+      let mut reaches_root = false
+      while hops <= n {
+        if cur == 0 {
+          reaches_root = true
+          break
+        }
+        match desktop_session_by_id(sessions, cur) {
+          Some(p) => {
+            cur = p.parent
+            hops += 1
+          }
+          None => {
+            reaches_root = true
+            break
+          }
+        }
+      }
+      if !reaches_root {
+        s.parent = 0
+        changed = true
+      }
+    }
+  }
+  // 5) 消息 mid 去重 + compressed_upto 夹紧。
+  for s in sessions {
+    let seen_mid : Map[Int, Bool] = Map([])
+    for m in s.msgs {
+      if m.mid <= 0 || desktop_map_has_int(seen_mid, m.mid) {
+        m.mid = desktop_next_mid()
+        changed = true
+      }
+      seen_mid.set(m.mid, true)
+      desktop_note_mid(m.mid)
+    }
+    if s.compressed_upto < 0 {
+      s.compressed_upto = 0
+      changed = true
+    } else if s.compressed_upto > MAX_SESSION_ID {
+      s.compressed_upto = MAX_SESSION_ID
+      changed = true
+    }
+    // 工作目录会被拼进系统调用 / 显示在侧栏：异常超长或含 NUL 直接丢弃。
+    if s.workdir.length() > 4096 || s.workdir.contains("\u0000") {
+      s.workdir = ""
+      changed = true
+    }
+  }
+  changed
+}
+
+///|
 /// 解析单条消息 JSON 对象。
 ///
 /// **快照解析与增量日志重放共用这一份实现**——两条读取路径的字段默认值一旦
@@ -715,14 +920,7 @@ fn desktop_msg_from_map(mm : Map[String, @json.Json]) -> ChatMsg {
   let mut text = ""
   // 老会话文件没有 mid：读回后补发新号（保证加载后
   // 立即可以参与稳定寻址，且不与新消息撞号）。
-  let mut mid = 0
-  match mm.get("mid") {
-    Some(@json.Number(n, ..)) =>
-      if n > 0.0 && n < 2.1e9 {
-        mid = n.to_int()
-      }
-    _ => ()
-  }
+  let mid = desktop_json_int_in(mm, "mid", 0, 1, MAX_SESSION_ID)
   if mid > 0 {
     desktop_note_mid(mid)
   }
@@ -802,19 +1000,25 @@ fn desktop_session_from_map(
     _ => ()
   }
   // 会话 id：持久化以保证父子会话关系在重启后仍然有效。
-  let mut sid = g_session_id_next.val
+  // 非法值（<=0 / 超大 / 非数字）先按新会话发号，加载末尾统一去重。
+  let mut sid = 0
   match sm.get("id") {
-    Some(@json.Number(n, ..)) => sid = n.to_int()
+    Some(@json.Number(n, ..)) =>
+      if n >= 1.0 && n <= MAX_SESSION_ID.to_double() {
+        sid = n.to_int()
+      }
     _ => ()
   }
-  if sid >= g_session_id_next.val {
+  if sid <= 0 {
+    sid = g_session_id_next.val
+    if sid <= 0 || sid > MAX_SESSION_ID {
+      sid = 1
+    }
+    g_session_id_next.val = if sid < MAX_SESSION_ID { sid + 1 } else { 1 }
+  } else if sid >= g_session_id_next.val && sid < MAX_SESSION_ID {
     g_session_id_next.val = sid + 1
   }
-  let mut parent = 0
-  match sm.get("parent") {
-    Some(@json.Number(n, ..)) => parent = n.to_int()
-    _ => ()
-  }
+  let parent = desktop_json_int_in(sm, "parent", 0, 0, MAX_SESSION_ID)
   let mut agent_name = ""
   match sm.get("agent") {
     Some(@json.String(s)) => agent_name = s
@@ -825,14 +1029,13 @@ fn desktop_session_from_map(
     Some(@json.String(s)) => summary = s
     _ => ()
   }
-  let mut compressed_upto = 0
-  match sm.get("compressed_upto") {
-    Some(@json.Number(n, ..)) => compressed_upto = n.to_int()
-    _ => ()
-  }
+  let compressed_upto = desktop_json_int_in(sm, "compressed_upto", 0, 0, MAX_SESSION_ID)
   let mut created = 0.0
   match sm.get("created") {
-    Some(@json.Number(n, ..)) => created = n
+    Some(@json.Number(n, ..)) =>
+      if n >= 0.0 && n <= 1.0e16 {
+        created = n
+      }
     _ => ()
   }
   let mut workdir = ""
@@ -879,12 +1082,17 @@ fn desktop_session_from_map(
 ///|
 /// 解析会话文件内容（纯函数：不做文件 I/O，便于单测往返 / 迁移）。
 /// 字段缺失按默认值处理；未识别的字段忽略（向前兼容更高版本的文件）。
-fn desktop_parse_sessions(content : String) -> (Array[Session], Int) {
+/// 返回 (sessions, active, valid)：valid = 顶层是合法 JSON 对象且带 sessions 数组。
+fn desktop_parse_sessions_checked(
+  content : String,
+) -> (Array[Session], Int, Bool) {
   let sessions : Array[Session] = []
   let mut active = 0
+  let mut valid = false
   // 文件版本：v1 无该字段（created 可能是开机毫秒），当前写盘 v2。
   let mut schema_version = 1
-  if !content.has_prefix("ERROR") {
+  if !content.has_prefix("ERROR") &&
+    desktop_json_depth_ok(content, MAX_JSON_DEPTH) {
     let parsed : @json.Json? = try {
       Some(@json.parse(content))
     } catch {
@@ -892,25 +1100,30 @@ fn desktop_parse_sessions(content : String) -> (Array[Session], Int) {
     }
     match parsed {
       Some(@json.Object(map)) => {
-        match map.get("active") {
-          Some(@json.Number(n, ..)) => active = n.to_int()
-          _ => ()
-        }
+        active = desktop_json_int_in(map, "active", 0, 0, MAX_SESSION_ID)
         // v1（无该字段）= created 可能是开机毫秒、无 reasoning/tool_log；
         // v2 = 当前格式。更高版本按当前字段尽力解析。
-        match map.get("schema_version") {
-          Some(@json.Number(n, ..)) => schema_version = n.to_int()
-          _ => ()
-        }
+        schema_version = desktop_json_int_in(
+          map,
+          "schema_version",
+          1,
+          0,
+          MAX_SESSION_ID,
+        )
         match map.get("sessions") {
-          Some(@json.Array(items)) =>
+          Some(@json.Array(items)) => {
+            valid = true
             for it in items {
+              if sessions.length() >= MAX_SESSIONS_LOAD {
+                break
+              }
               match it {
                 @json.Object(sm) =>
                   sessions.push(desktop_session_from_map(sm, sessions.length()))
                 _ => ()
               }
             }
+          }
           _ => ()
         }
       }
@@ -918,9 +1131,9 @@ fn desktop_parse_sessions(content : String) -> (Array[Session], Int) {
     }
   }
   @mooncoder.log_debug(
-    "parse sessions: schema_version=\{schema_version} n=\{sessions.length()}",
+    "parse sessions: schema_version=\{schema_version} n=\{sessions.length()} valid=\{valid}",
   )
-  (sessions, active)
+  (sessions, active, valid)
 }
 
 ///|
@@ -928,17 +1141,22 @@ fn desktop_parse_sessions(content : String) -> (Array[Session], Int) {
 ///
 /// 容错优先：崩溃可能留下写了一半的末行，解析失败的行直接跳过——
 /// 少一行增量远好于整个会话文件读不出来。
-fn desktop_apply_journal(
+fn desktop_apply_journal_ex(
   content : String,
   sessions : Array[Session],
   active0 : Int,
   base~ : Int = 0,
-) -> Int {
+) -> (Int, Bool) {
   let mut active = active0
   let mut applied = 0
+  let mut had_bad = false
   for raw in content.split("\n") {
-    let line = raw.trim()
+    let line = raw.trim().to_owned()
     if line == "" {
+      continue
+    }
+    if !desktop_json_depth_ok(line, MAX_JSON_DEPTH) {
+      had_bad = true
       continue
     }
     let parsed : @json.Json? = try {
@@ -949,11 +1167,7 @@ fn desktop_apply_journal(
     match parsed {
       Some(@json.Object(map)) => {
         // 序号幂等：快照已经包含的日志行不再重放（审计 P1-3）。
-        let mut q = -1
-        match map.get("q") {
-          Some(@json.Number(n, ..)) => q = n.to_int()
-          _ => ()
-        }
+        let q = desktop_json_int_in(map, "q", -1, 0, MAX_SESSION_ID)
         if q >= 0 && q <= base {
           continue
         }
@@ -966,17 +1180,10 @@ fn desktop_apply_journal(
           _ => ()
         }
         if op == "v" {
-          match map.get("v") {
-            Some(@json.Number(n, ..)) => active = n.to_int()
-            _ => ()
-          }
+          active = desktop_json_int_in(map, "v", active, 0, MAX_SESSION_ID)
           applied += 1
         } else if op == "d" {
-          let mut sid = -1
-          match map.get("s") {
-            Some(@json.Number(n, ..)) => sid = n.to_int()
-            _ => ()
-          }
+          let sid = desktop_json_int_in(map, "s", -1, 0, MAX_SESSION_ID)
           if sid >= 0 {
             let mut idx = -1
             for i, s in sessions {
@@ -1000,7 +1207,7 @@ fn desktop_apply_journal(
                   replaced = true
                 }
               }
-              if !replaced {
+              if !replaced && sessions.length() < MAX_SESSIONS_LOAD {
                 sessions.push(ns)
               }
             }
@@ -1008,11 +1215,7 @@ fn desktop_apply_journal(
           }
           applied += 1
         } else if op == "a" || op == "r" {
-          let mut sid = -1
-          match map.get("s") {
-            Some(@json.Number(n, ..)) => sid = n.to_int()
-            _ => ()
-          }
+          let sid = desktop_json_int_in(map, "s", -1, 0, MAX_SESSION_ID)
           match map.get("m") {
             Some(@json.Object(mm)) =>
               if sid >= 0 {
@@ -1020,7 +1223,9 @@ fn desktop_apply_journal(
                 match desktop_session_by_id(sessions, sid) {
                   Some(s) =>
                     if op == "a" {
-                      s.msgs.push(msg)
+                      if s.msgs.length() < MAX_MSGS_PER_SESSION_LOAD {
+                        s.msgs.push(msg)
+                      }
                     } else {
                       let mut hit = false
                       for i, old in s.msgs {
@@ -1040,16 +1245,8 @@ fn desktop_apply_journal(
           }
           applied += 1
         } else if op == "p" {
-          let mut sid = -1
-          let mut mid = -1
-          match map.get("s") {
-            Some(@json.Number(n, ..)) => sid = n.to_int()
-            _ => ()
-          }
-          match map.get("i") {
-            Some(@json.Number(n, ..)) => mid = n.to_int()
-            _ => ()
-          }
+          let sid = desktop_json_int_in(map, "s", -1, 0, MAX_SESSION_ID)
+          let mid = desktop_json_int_in(map, "i", -1, 0, MAX_SESSION_ID)
           if sid >= 0 && mid >= 0 {
             match desktop_session_by_id(sessions, sid) {
               Some(s) =>
@@ -1080,11 +1277,7 @@ fn desktop_apply_journal(
           }
           applied += 1
         } else if op == "m" {
-          let mut sid = -1
-          match map.get("s") {
-            Some(@json.Number(n, ..)) => sid = n.to_int()
-            _ => ()
-          }
+          let sid = desktop_json_int_in(map, "s", -1, 0, MAX_SESSION_ID)
           if sid >= 0 {
             match desktop_session_by_id(sessions, sid) {
               Some(s) => {
@@ -1101,7 +1294,10 @@ fn desktop_apply_journal(
                   _ => ()
                 }
                 match map.get("cu") {
-                  Some(@json.Number(n, ..)) => s.compressed_upto = n.to_int()
+                  Some(@json.Number(n, ..)) =>
+                    if n >= 0.0 && n <= MAX_SESSION_ID.to_double() {
+                      s.compressed_upto = n.to_int()
+                    }
                   _ => ()
                 }
                 match map.get("ag") {
@@ -1109,7 +1305,10 @@ fn desktop_apply_journal(
                   _ => ()
                 }
                 match map.get("pa") {
-                  Some(@json.Number(n, ..)) => s.parent = n.to_int()
+                  Some(@json.Number(n, ..)) =>
+                    if n >= 0.0 && n <= MAX_SESSION_ID.to_double() {
+                      s.parent = n.to_int()
+                    }
                   _ => ()
                 }
                 match map.get("in") {
@@ -1124,7 +1323,7 @@ fn desktop_apply_journal(
           applied += 1
         }
       }
-      _ => ()
+      _ => had_bad = true
     }
   }
   if applied > 0 {
@@ -1132,7 +1331,7 @@ fn desktop_apply_journal(
       "replay journal: applied=\{applied} sessions=\{sessions.length()} active=\{active}",
     )
   }
-  active
+  (active, had_bad)
 }
 
 ///|
@@ -1143,11 +1342,14 @@ fn desktop_snapshot_jq(content : String) -> Int {
   match content.find(needle) {
     Some(i) => {
       let rest = content[i + needle.length():]
-      let mut value = 0
+      let mut value = 0.0
       let mut digits = 0
       for ch in rest {
         if ch >= '0' && ch <= '9' {
-          value = value * 10 + (ch.to_int() - '0'.to_int())
+          if digits >= 10 {
+            return MAX_SESSION_ID
+          }
+          value = value * 10.0 + (ch.to_int() - '0'.to_int()).to_double()
           digits = digits + 1
         } else {
           break
@@ -1155,8 +1357,10 @@ fn desktop_snapshot_jq(content : String) -> Int {
       }
       if digits == 0 {
         0
+      } else if value > MAX_SESSION_ID.to_double() {
+        MAX_SESSION_ID
       } else {
-        value
+        value.to_int()
       }
     }
     None => 0
@@ -1164,40 +1368,127 @@ fn desktop_snapshot_jq(content : String) -> Int {
 }
 
 ///|
-/// 读取会话文件；任何异常（文件缺失 / 解析失败 / 全部条目损坏）都回落为
-/// 一个空会话，绝不崩溃。
+/// 读取会话文件；任何异常（文件缺失 / 解析失败 / 损坏 / 超限 / 全部条目损坏）
+/// 都回落为一个可用的会话，绝不崩溃或卡死。
 fn desktop_load_sessions() -> (Array[Session], Int) {
-  let content = @mooncoder.js_read_file(g_sessions_path.val)
-  let parsed : (Array[Session], Int) = if content.has_prefix("ERROR") {
-    ([], 0)
-  } else {
-    desktop_parse_sessions(content)
+  let path = g_sessions_path.val
+  let sessions : Array[Session] = []
+  let mut active = 0
+  let mut snapshot_ok = false
+  let mut snapshot_content = ""
+  let mut need_repair = false
+  let mut snapshot_existed = false
+  if path != "" && @mooncoder.js_path_exists(path) {
+    snapshot_existed = true
+    let size = @mooncoder.js_path_size(path)
+    if size > MAX_SESSIONS_FILE_BYTES {
+      @mooncoder.log_append(
+        "sessions.json 过大（\{size} 字节），按损坏处理并重建: " + path,
+      )
+      need_repair = true
+    } else {
+      let content = @mooncoder.js_read_file(path)
+      if !content.has_prefix("ERROR") {
+        let (ss, aa, ok) = desktop_parse_sessions_checked(content)
+        if ok {
+          for s in ss {
+            sessions.push(s)
+          }
+          active = aa
+          snapshot_ok = true
+          snapshot_content = content
+        }
+      }
+      if !snapshot_ok {
+        @mooncoder.log_append("sessions.json 损坏或无法解析，尝试恢复/重建: " + path)
+        need_repair = true
+      }
+    }
   }
-  let (sessions, active0) = parsed
-  let mut active = active0
+  // 主文件损坏 / 缺失时，尝试上一次原子写残留的 .tmp（写 tmp 后、rename 前崩溃）。
+  if !snapshot_ok && path != "" {
+    let tmp = path + ".tmp"
+    if @mooncoder.js_path_exists(tmp) &&
+      @mooncoder.js_path_size(tmp) <= MAX_SESSIONS_FILE_BYTES {
+      let tc = @mooncoder.js_read_file(tmp)
+      if !tc.has_prefix("ERROR") {
+        let (ss, aa, ok) = desktop_parse_sessions_checked(tc)
+        if ok {
+          for s in ss {
+            sessions.push(s)
+          }
+          active = aa
+          snapshot_ok = true
+          snapshot_content = tc
+          need_repair = true
+          @mooncoder.log_append("已从 sessions.json.tmp 恢复会话快照")
+        }
+      }
+    }
+  }
   // 快照里已经应用过的日志序号：重放时跳过，避免崩溃窗口造成重复消息。
-  let base = if content.has_prefix("ERROR") { 0 } else { desktop_snapshot_jq(content) }
+  let base = if snapshot_ok {
+    desktop_snapshot_jq(snapshot_content)
+  } else {
+    0
+  }
   g_journal_seq.val = base
   // 快照之后可能还有增量日志：按顺序重放，等价于「最近一次落盘」的状态。
   let jp = desktop_journal_path()
+  let mut journal_exists = false
   if jp != "" && @mooncoder.js_path_exists(jp) {
-    let journal = @mooncoder.js_read_file(jp)
-    if !journal.has_prefix("ERROR") {
-      active = desktop_apply_journal(journal, sessions, active, base~)
+    journal_exists = true
+    let jsize = @mooncoder.js_path_size(jp)
+    if jsize > MAX_JOURNAL_FILE_BYTES {
+      @mooncoder.log_append(
+        "增量日志过大（\{jsize} 字节），忽略并重建快照: " + jp,
+      )
+      need_repair = true
+    } else {
+      let journal = @mooncoder.js_read_file(jp)
+      if journal.has_prefix("ERROR") {
+        need_repair = true
+      } else {
+        let (new_active, had_bad) = desktop_apply_journal_ex(
+          journal,
+          sessions,
+          active,
+          base~,
+        )
+        active = new_active
+        if had_bad {
+          @mooncoder.log_append("增量日志含损坏行，已跳过并重建快照: " + jp)
+          need_repair = true
+        }
+      }
     }
+  }
+  // 重放日志后再次修复图不变量（parent 环 / 重复 id / mid 等）。
+  if desktop_sanitize_sessions(sessions) {
+    need_repair = true
   }
   if sessions.length() == 0 {
     sessions.push(desktop_session_new("新会话", 0, "", ""))
     active = 0
+    if snapshot_existed && !snapshot_ok {
+      need_repair = true
+    }
   }
   if active < 0 || active >= sessions.length() {
     active = sessions.length() - 1
   }
   // 影子必须跟着加载结果重建，否则第一次增量写会把整份数据再写一遍。
   desktop_shadow_rebuild(sessions, active)
-  // 只有日志、还没有快照时先补一份快照，避免日志无限增长。
-  let jp2 = desktop_journal_path()
-  if jp2 != "" && (content.has_prefix("ERROR") || content == "") && @mooncoder.js_path_exists(jp2) {
+  // 损坏的旧快照先改名隔离（保留现场），再写一份干净快照，避免下次启动重复报错。
+  if need_repair && !snapshot_ok && snapshot_existed && path != "" &&
+    @mooncoder.js_path_exists(path) {
+    let backup = path + ".corrupt"
+    if @mooncoder.js_rename_file(path, backup) {
+      @mooncoder.log_append("已备份损坏的会话文件到: " + backup)
+    }
+  }
+  // 有损坏 / 需要修复 / 只有日志还没有快照时，立刻补一份快照并清空日志。
+  if need_repair || (!snapshot_ok && journal_exists && path != "") {
     desktop_save_sessions(sessions, active)
   }
   (sessions, active)
@@ -1208,7 +1499,7 @@ priv struct ChatMsg {
   /// 会话内稳定的消息编号（审计 P1）。流式回调以前按数组下标写回，会话被
   /// 压缩（msgs 被重建）或消息被裁剪后下标就指向别的消息；改成 mid 寻址后
   /// 写不中就直接丢弃，永远不会写错位置。
-  mid : Int
+  mut mid : Int
   role : String // "user" | "ai" | "sys"
   mut text : String
   mut reasoning : String // streaming 思考链（GLM reasoning_content）

@@ -105,6 +105,15 @@ fn desktop_context_specs() -> Array[SettingSpec] {
       notes: [],
       zero_label: "∞",
     },
+    {
+      key: "context_window",
+      label: "模型上下文窗口",
+      desc: "单次请求的 token 预算（0 = 自动：按模型报错学习 + 保守默认；短上下文模型可手动调小）",
+      kind: Steps(lo=0, hi=512000, step=8000),
+      default: "0",
+      notes: [],
+      zero_label: "自动",
+    },
   ]
 }
 

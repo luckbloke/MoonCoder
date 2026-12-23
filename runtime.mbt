@@ -362,8 +362,27 @@ fn execute_plugin_tool(def : PluginToolDef, args : String) -> String {
     }
   } else {
     let (cmd, af) = plugin_command_line(def, args)
-    let out = js_run_command(cmd)
+    // 插件清单的 command 历史上按 cmd /c 语义编写，保持兼容但加超时兜底，
+    // 避免旧接口 js_run_command 无超时卡死。
+    let r = exec_shell_sync(
+      cmd,
+      cwd=plugin_tool_cwd(def),
+      timeout_ms=120000,
+      shell="cmd",
+    )
     ignore(js_delete_file(af))
+    let out = if r.spawn_error != "" {
+      "ERROR: " + r.spawn_error
+    } else if r.timed_out {
+      "ERROR: 命令执行超时（120 秒）"
+    } else {
+      let text = r.combined()
+      if r.exit_code != 0 {
+        text + "\n[plugin exit_code=\{r.exit_code}]"
+      } else {
+        text
+      }
+    }
     if out == "" {
       "(插件未返回输出)"
     } else {
@@ -403,7 +422,7 @@ async fn async_execute_plugin_tool(def : PluginToolDef, args : String) -> String
     let (cmd, af) = plugin_command_line(def, args)
     // 插件在自己的清单目录执行；没有声明目录时才回落任务工作区。
     let cwd = plugin_tool_cwd(def)
-    let out = async_run_command(cmd, cwd)
+    let out = async_run_command(cmd, cwd, shell="cmd")
     ignore(js_delete_file(af))
     if out == "" {
       "(插件未返回输出)"
@@ -421,7 +440,7 @@ pub fn ensure_dir(path : String) -> Unit {
   }
   let win = is_windows()
   let sep = if win { '\\' } else { '/' }
-  let norm = if win { path.replace(old="/", new="\\") } else { path }
+  let norm = if win { path.replace_all(old="/", new="\\") } else { path }
   let mut acc = ""
   for ch in norm {
     if ch == sep {
@@ -630,6 +649,7 @@ pub async fn exec_program_async(
           program[:],
           args[:],
           cwd=cwdv[:],
+          stdin=@process.ProcessInput::Empty,
           stdout=@process.ProcessOutput::Collect,
           stderr=@process.ProcessOutput::Collect,
           no_console_window=true,
@@ -669,19 +689,122 @@ pub async fn exec_program_async(
   }
 }
 
-/// 通过系统 shell 同步执行命令（Windows: cmd.exe；POSIX: /bin/sh）。
+/// 规范化并校验 shell 参数；Windows 默认 PowerShell，POSIX 默认 /bin/sh。
+/// 返回实际使用的 shell 类型（powershell / cmd / sh）或可读错误。
+pub fn resolve_shell_kind(shell : String) -> Result[String, String] {
+  let s = lower_ascii_string(shell.trim().to_owned())
+  if is_windows() {
+    match s {
+      "" | "auto" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe" =>
+        Ok("powershell")
+      "cmd" | "cmd.exe" => Ok("cmd")
+      _ =>
+        Err(
+          "不支持的 shell 参数: " +
+          shell +
+          "（Windows 可选 auto / powershell / cmd）",
+        )
+    }
+  } else {
+    match s {
+      "" | "auto" | "sh" | "bash" | "posix" => Ok("sh")
+      _ =>
+        Err("不支持的 shell 参数: " + shell + "（Linux 可选 auto / sh）")
+    }
+  }
+}
+
+/// PowerShell 脚本通用前缀：统一 UTF-8 输出，避免中文 Windows 重定向时变成 GBK。
+fn powershell_prelude() -> String {
+  "$ErrorActionPreference = 'Continue'\n" +
+  "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false } catch {}\n" +
+  "try { $OutputEncoding = [Console]::OutputEncoding } catch {}\n"
+}
+
+/// 把 PowerShell 脚本编码成 -EncodedCommand 参数（UTF-16LE base64）。
+/// 用户命令不会进入命令行字符串，彻底避免单引号/双引号/中文转义问题。
+pub fn powershell_encode(script : String) -> String {
+  let utf16_bytes = @utf16.encode(script)
+  @base64.encode(utf16_bytes.exact_view())
+}
+
+///|
+fn powershell_args(script : String) -> Array[String] {
+  [
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-EncodedCommand",
+    powershell_encode(powershell_prelude() + script),
+  ]
+}
+
+/// 把一条 shell 命令包装成 PowerShell 脚本，并保留原生命令退出码。
+/// 以 `exit N` 结束的命令直接生效；否则取 $LASTEXITCODE / $? 作为退出码。
+pub fn powershell_shell_script(command : String) -> String {
+  "$global:LASTEXITCODE = $null\n" +
+  command +
+  "\n$__mc_ok = $?\n" +
+  "$__mc_last = $LASTEXITCODE\n" +
+  "if ($null -ne $__mc_last) { exit $__mc_last }\n" +
+  "if (-not $__mc_ok) { exit 1 }\n" +
+  "exit 0\n"
+}
+
+/// 构造后台作业使用的 PowerShell 命令行（脚本经 -EncodedCommand 传入）。
+pub fn build_powershell_cmdline(script : String) -> String {
+  build_win_cmdline("powershell", powershell_args(script))
+}
+
+/// 同步执行一段 PowerShell 脚本（脚本经 -EncodedCommand 传入）。
+pub fn exec_powershell_sync(
+  script : String,
+  cwd~ : String = "",
+  timeout_ms~ : Int = 120000,
+) -> ExecResult {
+  exec_program_sync("powershell", powershell_args(script), cwd~, timeout_ms~)
+}
+
+/// 异步执行一段 PowerShell 脚本（不阻塞事件循环，stdin 重定向到空流）。
+pub async fn exec_powershell_async(
+  script : String,
+  cwd~ : String = "",
+  timeout_ms~ : Int = 120000,
+) -> ExecResult raise {
+  exec_program_async("powershell", powershell_args(script), cwd~, timeout_ms~)
+}
+
+/// 通过系统 shell 同步执行命令（Windows: 默认 PowerShell，可指定 cmd；POSIX: /bin/sh）。
 pub fn exec_shell_sync(
   cmd : String,
   cwd~ : String = "",
   timeout_ms~ : Int = 120000,
+  shell~ : String = "auto",
 ) -> ExecResult {
   let start = js_now_ms()
-  let raw = if is_windows() {
-    js_exec_sync("cmd /c chcp 65001 >nul & " + cmd, cwd, timeout_ms)
-  } else {
-    js_exec_sync(cmd, cwd, timeout_ms)
+  match resolve_shell_kind(shell) {
+    Err(msg) =>
+      {
+        stdout: "",
+        stderr: "",
+        exit_code: -1,
+        timed_out: false,
+        duration_ms: 0,
+        spawn_error: msg,
+      }
+    Ok("cmd") => {
+      let raw = js_exec_sync("cmd /c chcp 65001 >nul & " + cmd, cwd, timeout_ms)
+      raw_to_exec(raw, "cmd", start)
+    }
+    Ok("powershell") =>
+      exec_powershell_sync(powershell_shell_script(cmd), cwd~, timeout_ms~)
+    Ok(_) => {
+      let raw = js_exec_sync(cmd, cwd, timeout_ms)
+      raw_to_exec(raw, "sh", start)
+    }
   }
-  raw_to_exec(raw, if is_windows() { "cmd" } else { "sh" }, start)
 }
 
 /// 通过系统 shell 异步执行命令（桌面路径）。
@@ -689,11 +812,29 @@ pub async fn exec_shell_async(
   cmd : String,
   cwd~ : String = "",
   timeout_ms~ : Int = 120000,
+  shell~ : String = "auto",
 ) -> ExecResult raise {
-  if is_windows() {
-    exec_program_async("cmd", ["/c", "chcp 65001 >nul & " + cmd], cwd~, timeout_ms~)
-  } else {
-    exec_program_async("/bin/sh", ["-c", cmd], cwd~, timeout_ms~)
+  match resolve_shell_kind(shell) {
+    Err(msg) =>
+      {
+        stdout: "",
+        stderr: "",
+        exit_code: -1,
+        timed_out: false,
+        duration_ms: 0,
+        spawn_error: msg,
+      }
+    Ok("cmd") =>
+      exec_program_async(
+        "cmd",
+        ["/d", "/c", "chcp 65001 >nul & " + cmd],
+        cwd~,
+        timeout_ms~,
+      )
+    Ok("powershell") =>
+      exec_powershell_async(powershell_shell_script(cmd), cwd~, timeout_ms~)
+    Ok(_) =>
+      exec_program_async("/bin/sh", ["-c", cmd], cwd~, timeout_ms~)
   }
 }
 
@@ -748,7 +889,13 @@ pub fn render_exec_result(
   let err = r.stderr.trim().to_owned()
   let body = StringBuilder()
   if out == "" && err == "" {
-    body.write_string("(无输出)\n")
+    if r.timed_out {
+      body.write_string(
+        "(超时前输出未保留；请缩小命令范围，或调大 timeout_ms / 使用 background:true)\n",
+      )
+    } else {
+      body.write_string("(无输出)\n")
+    }
   } else {
     if out != "" {
       body.write_string("--- stdout ---\n")
@@ -847,9 +994,16 @@ pub fn CommandResult::ok(self : CommandResult) -> Bool {
   self.exit_code == 0
 }
 
-/// Synchronous shell execution (CLI / plugin scaffolding).
+/// Synchronous shell execution (CLI / plugin scaffolding). 带超时兜底。
 pub fn run_shell_sync(cmd : String) -> String {
-  js_run_command(cmd)
+  let r = exec_shell_sync(cmd, timeout_ms=120000)
+  if r.spawn_error != "" {
+    "ERROR: " + r.spawn_error
+  } else if r.timed_out {
+    "ERROR: 命令执行超时（120 秒）"
+  } else {
+    r.combined()
+  }
 }
 
 ///|

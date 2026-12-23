@@ -340,3 +340,57 @@ async test "plugin structured entry works on the async desktop path" {
   assert_true(out.contains("async-entry-"))
   set_plugin_tools([])
 }
+
+///|
+test "clean_clixml extracts decoded text and leaves plain output unchanged" {
+  assert_eq(clean_clixml("plain output"), "plain output")
+  let raw =
+    "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">Foo_x000D__x000A_Bar &amp; &lt;x&gt;</S><S S=\"Error\">Second</S><S S=\"Error\">emoji _xD83D__xDE00_</S></Objs>"
+  let cleaned = clean_clixml(raw)
+  assert_eq(cleaned, "Foo\r\nBar & <x>\nSecond\nemoji \u{1F600}")
+  assert_true(!cleaned.contains("CLIXML"))
+  assert_true(!cleaned.contains("<Objs"))
+  // 没有 <S> 片段时去掉标签/头部，保留标签外文本
+  let fallback = clean_clixml(
+    "#< CLIXML\n<Objs><Something>raw-text</Something></Objs>",
+  )
+  assert_eq(fallback, "raw-text")
+  // 只有 <Objs> 标记（无 CLIXML 头）也按 XML 噪声清理
+  assert_eq(clean_clixml("<Objs><S S=\"Error\">only</S></Objs>"), "only")
+}
+
+///|
+test "render_exec_result strips CLIXML noise and adds PowerShell dialect hints" {
+  let base = test_tmp_base("mooncoder-clixml-render")
+  let clixml =
+    "#< CLIXML\r\n<Objs Version=\"1.1.0.1\"><S S=\"Error\">Get-ChildItem : Failed_x000D__x000A_At line:1 char:1</S></Objs>"
+  let r = ExecResult::make("normal-out", clixml, 1, false, 9)
+  let text = render_exec_result(r, cwd=base)
+  assert_true(text.contains("normal-out"))
+  assert_true(text.contains("Failed"))
+  assert_true(!text.contains("#< CLIXML"))
+  assert_true(!text.contains("<Objs"))
+  assert_true(!text.contains("_x000D_"))
+  if is_windows() {
+    let r2 = ExecResult::make(
+      "",
+      "foo : The term 'foo' is not recognized as the name of a cmdlet, function, script file, or operable program.",
+      1,
+      false,
+      5,
+    )
+    let t2 = render_exec_result(r2, cwd=base)
+    assert_true(t2.contains("提示:"))
+    assert_true(t2.contains("PowerShell"))
+    let r3 = ExecResult::make(
+      "",
+      "A positional parameter cannot be found that accepts argument '/s'.",
+      1,
+      false,
+      5,
+    )
+    let t3 = render_exec_result(r3, cwd=base)
+    assert_true(t3.contains("提示:"))
+    assert_true(t3.contains("参数写法"))
+  }
+}

@@ -258,3 +258,439 @@ async test "agent_step_async still records a result when stopped before tool exe
   }
   assert_eq(tool_results, 1)
 }
+
+test "wrapup rejects pseudo tool call placeholders but accepts real reports" {
+  let observed =
+    "\n[我调用了工具 read_file（参数: {\"path\": \"src/strategy.py\"}）]\n[我调用了工具 read_file（参数: {\"path\": \"src/term.py\"}）]"
+  assert_true(final_wrapup_problem(observed) != "")
+  assert_eq(final_wrapup_problem(""), "内容为空")
+  let narrative =
+    "我调用了工具 read_file 检查配置，并发现 3 个问题：未限制工作区路径、错误处理缺失、测试覆盖不足。建议先修复路径校验，再补充回归测试。"
+  assert_eq(final_wrapup_problem(narrative), "")
+  let report =
+    "审计完成：共检查 437 个 Python 文件，发现 2 个高危问题（路径越界、令牌校验缺失）和 3 个中危问题。已给出修复建议与验证步骤；未完成的依赖扫描可在下一轮继续。"
+  assert_eq(final_wrapup_problem(report), "")
+  match finalize_wrapup_content(observed, 24) {
+    Ok(_) => fail("pseudo tool call output must not be accepted as success")
+    Err(e) => {
+      assert_true(e.contains("24"))
+      assert_true(e.contains("无工具收尾无效"))
+    }
+  }
+  match finalize_wrapup_content(report, 24) {
+    Ok(s) => assert_eq(s, report)
+    Err(e) => fail("valid report rejected: " + e)
+  }
+}
+
+test "final wrapup prompt forbids pseudo tool calls and asks for conclusion" {
+  let sys = tool_limit_final_system("BASE", 120)
+  assert_true(sys.contains("禁止再调用任何工具"))
+  assert_true(sys.contains("禁止在正文中输出"))
+  assert_true(sys.contains("最终结果"))
+  assert_true(wrapup_user_instruction.contains("不要再调用或假装调用任何工具"))
+}
+
+test "flatten_history_to_text no longer replays pseudo tool calls" {
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  let msgs : Array[Msg] = [
+    Msg::System("SYS"),
+    Msg::User("检查目录"),
+    Msg::AssistantTools(
+      "我先看一下",
+      [ToolCall::make("c1", "list_dir", "{\"path\":\".\"}")],
+    ),
+    Msg::ToolResult("c1", "list_dir", "a.py\nb.py"),
+  ]
+  let body = encode_request(
+    cfg,
+    flatten_history_to_text(msgs),
+    system="SYS",
+    tools=false,
+    env_append=false,
+  )
+  assert_true(!body.contains("我调用了工具"))
+  assert_true(body.contains("此前已执行工具：list_dir"))
+  assert_true(body.contains("【工具返回数据：list_dir】"))
+  assert_true(body.contains("a.py"))
+}
+
+test "compact_wrapup_messages keeps tool context and appends final instruction" {
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  let msgs : Array[Msg] = [
+    Msg::System("SYS"),
+    Msg::User("检查目录"),
+    Msg::AssistantTools(
+      "我先看一下",
+      [ToolCall::make("c1", "list_dir", "{\"path\":\".\"}")],
+    ),
+    Msg::ToolResult("c1", "list_dir", "重要结果-a.py"),
+  ]
+  let out = compact_wrapup_messages(msgs, 8000)
+  assert_true(out.length() >= 2)
+  match out[out.length() - 1] {
+    Msg::User(s) => assert_true(s.contains("请立即基于以上全部信息"))
+    _ => assert_true(false)
+  }
+  let body = encode_request(
+    cfg,
+    out,
+    system="SYS",
+    tools=false,
+    env_append=false,
+  )
+  assert_true(body.contains("重要结果-a.py"))
+}
+
+///|
+fn parallel_test_tool_call(id : String, name : String, args : String) -> String {
+  "{\"id\":\"" +
+  id +
+  "\",\"type\":\"function\",\"function\":{\"name\":\"" +
+  name +
+  "\",\"arguments\":" +
+  json_escape(args) +
+  "}}"
+}
+
+///|
+fn parallel_test_response(calls : Array[ToolCall]) -> String {
+  let sb = StringBuilder()
+  sb.write_string(
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[",
+  )
+  for i, tc in calls {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(parallel_test_tool_call(tc.id, tc.name, tc.arguments))
+  }
+  sb.write_string("]}}]}")
+  sb.to_string()
+}
+
+///|
+test "parallel read-only eligibility respects rules, plugins and allow-list" {
+  set_permission_rules([], [])
+  let base = test_tmp_base("mooncoder-agent-parallel-elig")
+  for name in ["read_file", "grep", "glob", "list_dir", "path_exists"] {
+    assert_true(is_parallel_readonly_tool(name))
+  }
+  for name in [
+    "write_file",
+    "edit",
+    "run_command",
+    "run_script",
+    "system_environment",
+    "code_mode",
+  ] {
+    assert_true(!is_parallel_readonly_tool(name))
+  }
+  let read = ToolCall::make("c1", "read_file", "{\"path\":\"a.txt\"}")
+  assert_true(tool_parallel_eligible(read, [], base, [], [], []))
+  // 危险列表覆盖只读判定
+  assert_true(!tool_parallel_eligible(read, ["read_file"], base, [], [], []))
+  // 受限白名单未包含该工具
+  assert_true(!tool_parallel_eligible(read, [], base, ["write_file"], [], []))
+  assert_true(tool_parallel_eligible(read, [], base, ["read_file"], [], []))
+  // 权限规则：ask / deny 退回串行，allow 可并行
+  let ask = [PermissionRule::make("ask", "read_file", "*")]
+  let deny_rules = [PermissionRule::make("deny", "read_file", "*")]
+  let allow_rules = [PermissionRule::make("allow", "*", "*")]
+  assert_true(!tool_parallel_eligible(read, [], base, [], ask, []))
+  assert_true(!tool_parallel_eligible(read, [], base, [], deny_rules, []))
+  assert_true(tool_parallel_eligible(read, [], base, [], allow_rules, []))
+  // Policies 只收紧：ask / deny 不并行
+  assert_true(!tool_parallel_eligible(read, [], base, [], [], ask))
+  assert_true(!tool_parallel_eligible(read, [], base, [], [], deny_rules))
+  // 插件同名遮蔽时退回串行
+  set_plugin_tools([
+    PluginToolDef::make(
+      "read_file",
+      "shadow",
+      "{\"type\":\"object\",\"properties\":{}}",
+      "",
+      base,
+    ),
+  ])
+  assert_true(!tool_parallel_eligible(read, [], base, [], [], []))
+  set_plugin_tools([])
+  // 写工具本身不可并行
+  let write = ToolCall::make(
+    "c2",
+    "write_file",
+    "{\"path\":\"b.txt\",\"content\":\"x\"}",
+  )
+  assert_true(!tool_parallel_eligible(write, [], base, [], [], []))
+}
+
+///|
+test "collect_parallel_batch keeps contiguous runs and breaks on writes, duplicates and stop" {
+  set_permission_rules([], [])
+  let base = test_tmp_base("mooncoder-agent-parallel-batch")
+  let calls : Array[ToolCall] = [
+    ToolCall::make("1", "read_file", "{\"path\":\"a.txt\"}"),
+    ToolCall::make("2", "glob", "{\"pattern\":\"*.txt\"}"),
+    ToolCall::make("3", "write_file", "{\"path\":\"b.txt\",\"content\":\"x\"}"),
+    ToolCall::make("4", "list_dir", "{\"path\":\".\"}"),
+    ToolCall::make("5", "read_file", "{\"path\":\"a.txt\"}"),
+  ]
+  let seen : Map[String, String] = Map([])
+  let b0 = collect_parallel_batch(
+    calls,
+    0,
+    seen,
+    [],
+    base,
+    [],
+    [],
+    [],
+    fn() { false },
+  )
+  assert_eq(b0.length(), 2)
+  let b2 = collect_parallel_batch(
+    calls,
+    2,
+    seen,
+    [],
+    base,
+    [],
+    [],
+    [],
+    fn() { false },
+  )
+  assert_eq(b2.length(), 0)
+  let b3 = collect_parallel_batch(
+    calls,
+    3,
+    seen,
+    [],
+    base,
+    [],
+    [],
+    [],
+    fn() { false },
+  )
+  // 下标 3 起是 list_dir + read_file，连续只读可成一批
+  assert_eq(b3.length(), 2)
+  // 批内重复签名截断
+  let dup : Array[ToolCall] = [
+    ToolCall::make("d1", "read_file", "{\"path\":\"a.txt\"}"),
+    ToolCall::make("d2", "read_file", "{\"path\":\"a.txt\"}"),
+  ]
+  let bd = collect_parallel_batch(
+    dup,
+    0,
+    seen,
+    [],
+    base,
+    [],
+    [],
+    [],
+    fn() { false },
+  )
+  assert_eq(bd.length(), 1)
+  // 已执行过的签名不再入批
+  seen.set("read_file\u0000{\"path\":\"a.txt\"}", "cached")
+  let bs = collect_parallel_batch(
+    calls,
+    0,
+    seen,
+    [],
+    base,
+    [],
+    [],
+    [],
+    fn() { false },
+  )
+  assert_eq(bs.length(), 0)
+  ignore(seen.remove("read_file\u0000{\"path\":\"a.txt\"}"))
+  // 停止请求时不收集
+  let bstop = collect_parallel_batch(
+    calls,
+    0,
+    seen,
+    [],
+    base,
+    [],
+    [],
+    [],
+    fn() { true },
+  )
+  assert_eq(bstop.length(), 0)
+}
+
+///|
+async test "agent_step_async runs adjacent read-only tools in order and dedupes" {
+  set_permission_rules([], [])
+  let base = test_tmp_base("mooncoder-agent-parallel-run")
+  js_write_file(test_path([base, "a.txt"]), "AAA-content")
+  js_write_file(test_path([base, "b.txt"]), "BBB-content")
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  let calls : Array[ToolCall] = [
+    ToolCall::make("c1", "read_file", "{\"path\":\"a.txt\"}"),
+    ToolCall::make("c2", "glob", "{\"pattern\":\"*.txt\"}"),
+    ToolCall::make("c3", "read_file", "{\"path\":\"a.txt\"}"),
+    ToolCall::make("c4", "list_dir", "{\"path\":\".\"}"),
+  ]
+  let working : Array[Msg] = []
+  let tool_events : Array[String] = []
+  let results : Array[String] = []
+  let confirm_calls = Ref(0)
+  let step = agent_step_async(
+    cfg,
+    working,
+    parallel_test_response(calls),
+    on_tool=fn(name, args) { tool_events.push(name + ":" + args) },
+    on_tool_result=fn(r) { results.push(r) },
+    confirm=fn(_, _) {
+      confirm_calls.val += 1
+      true
+    },
+    dangerous=[],
+    workdir=base,
+    sandbox_paths=true,
+    should_stop=fn() { false },
+  )
+  match step {
+    Ok(_) => ()
+    Err(e) => fail("unexpected step error: " + e)
+  }
+  assert_eq(confirm_calls.val, 0)
+  // 重复调用不触发 on_tool（与原串行去重逻辑一致）
+  assert_eq(tool_events.length(), 3)
+  assert_true(tool_events[0].has_prefix("read_file:"))
+  assert_true(tool_events[1].has_prefix("glob:"))
+  assert_true(tool_events[2].has_prefix("list_dir:"))
+  assert_eq(results.length(), 3)
+  assert_true(results[0].contains("AAA-content"))
+  assert_true(results[1].contains("a.txt"))
+  assert_true(results[1].contains("b.txt"))
+  assert_true(results[2].contains("a.txt"))
+  let entries : Array[(String, String, String)] = []
+  for m in working {
+    match m {
+      Msg::ToolResult(id, name, content) => entries.push((id, name, content))
+      _ => ()
+    }
+  }
+  assert_eq(entries.length(), 4)
+  assert_eq(entries[0].0, "c1")
+  assert_true(entries[0].2.contains("AAA-content"))
+  assert_eq(entries[1].0, "c2")
+  assert_true(entries[1].2.contains("b.txt"))
+  assert_eq(entries[2].0, "c3")
+  assert_true(entries[2].2.contains("重复调用"))
+  assert_eq(entries[3].0, "c4")
+  assert_true(entries[3].2.contains("a.txt"))
+}
+
+///|
+async test "agent_step_async keeps write-before-read order across batches" {
+  set_permission_rules([], [])
+  let base = test_tmp_base("mooncoder-agent-parallel-write")
+  let p = test_path([base, "b.txt"])
+  js_write_file(p, "OLD-value")
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  // 前后两次读参数不同（避免被同响应去重复用），验证写操作夹在两批读之间：
+  // 先读到的必须是旧内容，写后读到的必须是新内容。
+  let calls : Array[ToolCall] = [
+    ToolCall::make("w1", "read_file", "{\"path\":\"b.txt\",\"limit\":5}"),
+    ToolCall::make(
+      "w2",
+      "write_file",
+      "{\"path\":\"b.txt\",\"content\":\"NEW-value\"}",
+    ),
+    ToolCall::make("w3", "read_file", "{\"path\":\"b.txt\"}"),
+  ]
+  let working : Array[Msg] = []
+  let step = agent_step_async(
+    cfg,
+    working,
+    parallel_test_response(calls),
+    on_tool=fn(_, _) { () },
+    on_tool_result=fn(_) { () },
+    confirm=fn(_, _) { true },
+    dangerous=[],
+    workdir=base,
+    sandbox_paths=true,
+  )
+  match step {
+    Ok(_) => ()
+    Err(e) => fail("unexpected step error: " + e)
+  }
+  let entries : Array[String] = []
+  for m in working {
+    match m {
+      Msg::ToolResult(_, _, content) => entries.push(content)
+      _ => ()
+    }
+  }
+  assert_eq(entries.length(), 3)
+  assert_true(entries[0].contains("OLD-value"))
+  assert_true(entries[1].contains("OK"))
+  assert_true(entries[2].contains("NEW-value"))
+  assert_true(js_read_file(p).contains("NEW-value"))
+}
+
+///|
+async test "agent_step_async serializes read-only tools when rule asks" {
+  set_permission_rules([], [])
+  let base = test_tmp_base("mooncoder-agent-parallel-ask")
+  js_write_file(test_path([base, "a.txt"]), "A-ask")
+  js_write_file(test_path([base, "b.txt"]), "B-ask")
+  let cfg = Config::make("", "http://127.0.0.1:1/v1", "mock")
+  let calls : Array[ToolCall] = [
+    ToolCall::make("r1", "read_file", "{\"path\":\"a.txt\"}"),
+    ToolCall::make("r2", "read_file", "{\"path\":\"b.txt\"}"),
+  ]
+  let ask_rules = [PermissionRule::make("ask", "read_file", "*")]
+  let working : Array[Msg] = []
+  let confirm_names : Array[String] = []
+  let step = agent_step_async(
+    cfg,
+    working,
+    parallel_test_response(calls),
+    on_tool=fn(_, _) { () },
+    on_tool_result=fn(_) { () },
+    confirm=fn(name, _args) {
+      confirm_names.push(name)
+      true
+    },
+    dangerous=[],
+    workdir=base,
+    sandbox_paths=true,
+    rules=ask_rules,
+  )
+  match step {
+    Ok(_) => ()
+    Err(e) => fail("unexpected step error: " + e)
+  }
+  assert_eq(confirm_names.length(), 2)
+  assert_eq(confirm_names[0], "read_file")
+  assert_eq(confirm_names[1], "read_file")
+  let entries : Array[String] = []
+  for m in working {
+    match m {
+      Msg::ToolResult(_, _, content) => entries.push(content)
+      _ => ()
+    }
+  }
+  assert_eq(entries.length(), 2)
+  assert_true(entries[0].contains("A-ask"))
+  assert_true(entries[1].contains("B-ask"))
+  // 首调即 ask → 并行批次不收集任何调用
+  let seen : Map[String, String] = Map([])
+  let batch = collect_parallel_batch(
+    calls,
+    0,
+    seen,
+    [],
+    base,
+    [],
+    ask_rules,
+    [],
+    fn() { false },
+  )
+  assert_eq(batch.length(), 0)
+}

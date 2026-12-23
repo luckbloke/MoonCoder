@@ -11,6 +11,36 @@ let esc : String = "\u{1B}["
 // 版本号唯一真源在 mooncoder/version.mbt（桌面端 / MCP 共用）。
 let version : String = @mooncoder.app_version
 
+///|
+/// 加载插件（工具与声明式搜索后端）：扫描工作目录与 exe 旁的 plugins/，
+/// 禁用名单取自 mooncoder-ui.json 的 plugins.disabled。
+fn load_cli_plugins(exe_dir : String) -> Unit {
+  let list = @plugin.merge(
+    @plugin.discover(@mooncoder.js_get_cwd()),
+    @plugin.discover(exe_dir),
+  )
+  let ui_path = @mooncoder.ui_json_path()
+  let ui_json = if ui_path == "" {
+    ""
+  } else {
+    @mooncoder.js_read_file(ui_path)
+  }
+  let disabled = @mooncoder.ui_prefs_plugin_disabled(ui_json)
+  @mooncoder.set_plugin_tools(@plugin.tool_defs(list, disabled))
+  @mooncoder.set_plugin_search_providers(
+    @plugin.search_provider_defs(list, disabled),
+  )
+  @mooncoder.log_append(
+    "cli: 插件 " +
+    list.length().to_string() +
+    " 个 · 工具 " +
+    @plugin.count_tools(list, disabled).to_string() +
+    " 个 · 搜索后端 " +
+    @plugin.count_search_providers(list, disabled).to_string() +
+    " 个",
+  )
+}
+
 fn color_enabled() -> Bool {
   @mooncoder.console_ansi()
 }
@@ -115,6 +145,7 @@ fn print_help() -> Unit {
   out("  " + cyan("/config") + "          显示当前配置")
   out("")
   out("  " + dim("直接输入文字开始对话；Ctrl+C 退出，Ctrl+Z 回车结束输入。"))
+  out("  " + dim("写文件 / 执行命令等危险工具会先询问确认；启动加 --yes (-y) 可跳过确认。"))
 }
 
 fn print_usage() -> Unit {
@@ -133,11 +164,49 @@ fn print_usage() -> Unit {
   out("  --url <base-url>  " + dim("指定 API 端点"))
   out("  --key <api-key>   " + dim("指定 API key（默认读环境变量 / secrets 文件）"))
   out("  --no-think        " + dim("不显示思考过程"))
+  out("  -y, --yes         " + dim("跳过危险工具确认（非交互终端必须显式传入）"))
   out("  -h, --help        " + dim("显示帮助"))
   out("  -v, --version     " + dim("显示版本"))
   out("")
   out("  " + dim("环境变量: MOONCODER_BASE_URL / MOONCODER_MODEL / ZAI_CODING_CN_API_KEY"))
   out("")
+}
+
+/// 危险工具确认回调：--yes 直接放行；交互终端提示 y/N（y/yes/是 视为同意）；
+/// 非交互终端且未传 --yes 时默认拒绝（fail closed）并往 stderr 输出原因。
+async fn confirm_tool_call(
+  name : String,
+  args : String,
+  auto_confirm : Bool,
+  tty : Bool,
+) -> Bool {
+  if auto_confirm {
+    return true
+  }
+  // 保持回调真正异步（让出事件循环），避免 async 标注空转告警。
+  @async.sleep(0)
+  if !tty || !@mooncoder.console_tty() {
+    @mooncoder.print_err_str(
+      "已拒绝危险工具调用（非交互终端且未传 --yes）: " + name + "\n",
+    )
+    return false
+  }
+  @mooncoder.print_str(
+    "\n" +
+    yellow("⚠ 需要确认执行工具: ") +
+    bold(name) +
+    "\n" +
+    @mooncoder.describe_tool_call(name, args) +
+    "\n" +
+    bold("允许执行？[y/N] "),
+  )
+  match @mooncoder.read_line_opt() {
+    Some(line) => {
+      let answer = line.trim().to_lower()
+      answer == "y" || answer == "yes" || answer == "是"
+    }
+    None => false
+  }
 }
 
 /// One user turn: stream reasoning / answer / tools, update history.
@@ -148,6 +217,7 @@ async fn run_turn(
   history : Ref[Array[@mooncoder.Msg]],
   show_reasoning : Bool,
   tty : Bool,
+  auto_confirm : Bool,
 ) -> String? {
   let ansi = @mooncoder.console_ansi()
   let t0 = @mooncoder.js_now_ms()
@@ -216,6 +286,9 @@ async fn run_turn(
       if tty {
         @mooncoder.print_str(dim("  • 网络波动，重试 \{n}/\{total}") + "\n")
       }
+    },
+    confirm=async fn(name, args) {
+      confirm_tool_call(name, args, auto_confirm, tty)
     },
     on_done=fn(result) {
       clear_spinner()
@@ -447,6 +520,7 @@ async fn repl(
   key_optional : Ref[Bool],
   reg : CliRegistry,
   fallback_key : String,
+  auto_confirm : Bool,
 ) -> Unit {
   let tty = @mooncoder.console_tty()
   let history : Ref[Array[@mooncoder.Msg]] = Ref([])
@@ -541,7 +615,14 @@ async fn repl(
       continue
     }
     let cfg = @mooncoder.Config::make(api_key.val, base_url.val, model.val)
-    match run_turn(cfg, line, history, show_reasoning.val && tty, tty) {
+    match run_turn(
+      cfg,
+      line,
+      history,
+      show_reasoning.val && tty,
+      tty,
+      auto_confirm,
+    ) {
       Some(e) => {
         // 模型不属于当前端点 / 凭据不对，都在这里给出可执行的下一步
         let hint = @mooncoder.model_error_hint(e, model.val, base_url.val)
@@ -583,6 +664,7 @@ async fn main {
   let mut url_override : String = ""
   let mut key_override : String = ""
   let mut no_think = false
+  let mut auto_confirm = false
   let mut i = 0
   while i < args.length() {
     let a = args[i]
@@ -626,6 +708,9 @@ async fn main {
     } else if a == "--no-think" {
       no_think = true
       i = i + 1
+    } else if a == "--yes" || a == "-y" {
+      auto_confirm = true
+      i = i + 1
     } else if a == "--help" || a == "-h" {
       show_help = true
       i = i + 1
@@ -648,6 +733,7 @@ async fn main {
     out("mooncoder v\{version}")
     return
   }
+  load_cli_plugins(dir)
   // ---- 模型选择 ----
   // 优先级：命令行 > 环境变量 > 上次记忆（mooncoder-cli.json）> 桌面端选中项 > 内置默认。
   // 任何一步只要在注册表里命中，就按条目的「模型 ID + 端点 + 凭据」整体生效，
@@ -754,6 +840,7 @@ async fn main {
       history,
       show_reasoning,
       @mooncoder.console_tty(),
+      auto_confirm,
     ) {
       Some(e) => {
         let hint = @mooncoder.model_error_hint(e, model.val, base_url.val)
@@ -769,5 +856,14 @@ async fn main {
     }
     return
   }
-  repl(model, base_url, key, Ref(!no_think), key_optional, reg, fallback_key)
+  repl(
+    model,
+    base_url,
+    key,
+    Ref(!no_think),
+    key_optional,
+    reg,
+    fallback_key,
+    auto_confirm,
+  )
 }

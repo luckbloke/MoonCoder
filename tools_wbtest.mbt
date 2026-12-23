@@ -719,7 +719,7 @@ test "grep supports regex literal include case-insensitive and limits" {
   ensure_dir(base + sep + "node_modules")
   js_write_file(
     base + sep + "src" + sep + "a.mbt",
-    "fn alpha() {}\nfn Beta() {}\n",
+    "fn alpha() {}\nfn Beta() {}\nlet id_123 = value_9\nid_!bang\n",
   )
   js_write_file(base + sep + "src" + sep + "b.txt", "alpha in txt\n")
   js_write_file(
@@ -763,6 +763,35 @@ test "grep supports regex literal include case-insensitive and limits" {
   )
   assert_true(r5.has_prefix("ERROR:"))
   assert_true(r5.contains("正则表达式无效"))
+  assert_true(r5.contains("POSIX"))
+  // PCRE 简写自动翻译为正则 POSIX 语法（含字符类内简写与大小写无关）。
+  let r5a = execute_builtin_tool(
+    ToolCall::make(
+      "g5a",
+      "grep",
+      "{\"pattern\":\"\\\\w+\\\\s*=\\\\s*\\\\w+\",\"include\":\"*.mbt\"}",
+    ),
+    base,
+  )
+  assert_true(r5a.contains("src/a.mbt:3: let id_123 = value_9"))
+  let r5b = execute_builtin_tool(
+    ToolCall::make(
+      "g5b",
+      "grep",
+      "{\"pattern\":\"id_[\\\\d]+\",\"include\":\"*.mbt\"}",
+    ),
+    base,
+  )
+  assert_true(r5b.contains("src/a.mbt:3:"))
+  let r5c = execute_builtin_tool(
+    ToolCall::make(
+      "g5c",
+      "grep",
+      "{\"pattern\":\"id_\\\\W\",\"include\":\"*.mbt\"}",
+    ),
+    base,
+  )
+  assert_true(r5c.contains("src/a.mbt:4: id_!bang"))
   let r6 = execute_builtin_tool(
     ToolCall::make("g6", "grep", "{\"pattern\":\"fn\",\"max_results\":1}"),
     base,
@@ -779,6 +808,21 @@ test "grep supports regex literal include case-insensitive and limits" {
     base,
   )
   assert_true(r8.contains("未找到匹配项"))
+}
+
+// 白盒测试：PCRE 简写翻译保留转义、POSIX 类与字符类上下文。
+test "normalize_pcre_shorthands translates shorthands safely" {
+  assert_eq(
+    normalize_pcre_shorthands("\\w+\\s\\d"),
+    "[A-Za-z0-9_]+[[:space:]][0-9]",
+  )
+  assert_eq(
+    normalize_pcre_shorthands("id_[\\d\\s]+"),
+    "id_[0-9[:space:]]+",
+  )
+  assert_eq(normalize_pcre_shorthands("[^\\w]"), "[^A-Za-z0-9_]")
+  assert_eq(normalize_pcre_shorthands("\\\\w"), "\\\\w")
+  assert_eq(normalize_pcre_shorthands("[[:alpha:]]\\d"), "[[:alpha:]][0-9]")
 }
 
 // 白盒测试：glob 通配、递归、花括号、忽略依赖目录、数量上限与沙箱。

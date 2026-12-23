@@ -92,6 +92,7 @@ pub struct Plugin {
   dir : String
   manifest_path : String
   tools : Array[PluginTool]
+  search_providers : Array[@mooncoder.SearchProviderDef]
 }
 
 ///|
@@ -103,8 +104,9 @@ pub fn Plugin::make(
   dir : String,
   manifest_path : String,
   tools : Array[PluginTool],
+  search_providers~ : Array[@mooncoder.SearchProviderDef] = [],
 ) -> Plugin {
-  { name, description, version, enabled, dir, manifest_path, tools }
+  { name, description, version, enabled, dir, manifest_path, tools, search_providers }
 }
 
 ///|
@@ -140,6 +142,11 @@ pub fn Plugin::manifest_path(self : Plugin) -> String {
 ///|
 pub fn Plugin::tools(self : Plugin) -> Array[PluginTool] {
   self.tools
+}
+
+///|
+pub fn Plugin::search_providers(self : Plugin) -> Array[@mooncoder.SearchProviderDef] {
+  self.search_providers
 }
 
 ///|
@@ -198,6 +205,107 @@ fn jbool(o : Map[String, @json.Json], key : String, fallback : Bool) -> Bool {
     Some(@json.True) => true
     Some(@json.False) => false
     _ => fallback
+  }
+}
+
+///|
+fn jint(o : Map[String, @json.Json], key : String, fallback : Int) -> Int {
+  match o.get(key) {
+    Some(@json.Number(n, ..)) => n.to_int()
+    _ => fallback
+  }
+}
+
+///|
+fn jraw(o : Map[String, @json.Json], key : String) -> String {
+  match o.get(key) {
+    Some(@json.String(s)) => s
+    _ => ""
+  }
+}
+
+///|
+fn parse_search_provider(
+  v : @json.Json,
+  plugin_name : String,
+) -> @mooncoder.SearchProviderDef? {
+  match v {
+    @json.Object(o) => {
+      let mut enabled = jbool(o, "enabled", true)
+      if jbool(o, "disabled", false) {
+        enabled = false
+      }
+      if !enabled {
+        return None
+      }
+      let name = ascii_lower(jstr(o, "name"))
+      if !@mooncoder.is_valid_plugin_search_provider_name(name) {
+        return None
+      }
+      let url = jstr(o, "url")
+      if !url.has_prefix("http://") && !url.has_prefix("https://") {
+        return None
+      }
+      let method_raw = ascii_lower(jstr(o, "method"))
+      let http_method = if method_raw == "" || method_raw == "get" {
+        "GET"
+      } else if method_raw == "post" {
+        "POST"
+      } else {
+        return None
+      }
+      let format = @mooncoder.normalize_search_format(
+        jstr(o, "response_format"),
+      )
+      if format == "invalid" {
+        return None
+      }
+      let headers : Array[(String, String)] = []
+      match o.get("headers") {
+        Some(@json.Object(hmap)) =>
+          for k, hv in hmap {
+            let hk = k.trim().to_owned()
+            let ok = hk != "" && !hk.contains("\r") && !hk.contains("\n") &&
+              !hk.contains(":")
+            if ok {
+              match hv {
+                @json.String(sv) => headers.push((hk, sv.trim().to_owned()))
+                _ => ()
+              }
+            }
+          }
+        _ => ()
+      }
+      let items_path = match o.get("items_path") {
+        Some(@json.String(s)) =>
+          if s.trim() == "" {
+            "."
+          } else {
+            s.trim().to_owned()
+          }
+        _ => "results"
+      }
+      Some(
+        @mooncoder.SearchProviderDef::make(
+          name,
+          plugin_name,
+          url,
+          label=jstr(o, "label"),
+          description=jstr(o, "description"),
+          http_method~,
+          headers~,
+          body=jraw(o, "body"),
+          api_key_env=jstr(o, "api_key_env"),
+          response_format=format,
+          items_path~,
+          title_field=jstr(o, "title_field"),
+          url_field=jstr(o, "url_field"),
+          snippet_field=jstr(o, "snippet_field"),
+          timeout_ms=jint(o, "timeout_ms", 15000),
+        ),
+      )
+    }
+    _ => None
   }
 }
 
@@ -276,6 +384,17 @@ pub fn load_manifest(path : String) -> Plugin? {
           }
         _ => ()
       }
+      let search_providers : Array[@mooncoder.SearchProviderDef] = []
+      match o.get("search_providers") {
+        Some(@json.Array(items)) =>
+          for it in items {
+            match parse_search_provider(it, name) {
+              Some(sp) => search_providers.push(sp)
+              None => ()
+            }
+          }
+        _ => ()
+      }
       Some(
         Plugin::make(
           name,
@@ -285,6 +404,7 @@ pub fn load_manifest(path : String) -> Plugin? {
           dir_of(path),
           path,
           tools,
+          search_providers~,
         ),
       )
     }
@@ -440,6 +560,37 @@ pub fn count_tools(plugins : Array[Plugin], disabled : Array[String]) -> Int {
 }
 
 ///|
+/// Convert enabled plugins into search provider definitions consumed by the
+/// core `web_search` registry. Provider names are deduplicated (first enabled
+/// definition wins) so `auto` never tries the same backend twice.
+pub fn search_provider_defs(
+  plugins : Array[Plugin],
+  disabled : Array[String],
+) -> Array[@mooncoder.SearchProviderDef] {
+  let out : Array[@mooncoder.SearchProviderDef] = []
+  let seen : Map[String, Bool] = Map([])
+  for p in plugins {
+    if p.enabled && !is_disabled(disabled, p.name) {
+      for sp in p.search_providers {
+        if seen.get(sp.name()) is None {
+          seen.set(sp.name(), true)
+          out.push(sp)
+        }
+      }
+    }
+  }
+  out
+}
+
+///|
+pub fn count_search_providers(
+  plugins : Array[Plugin],
+  disabled : Array[String],
+) -> Int {
+  search_provider_defs(plugins, disabled).length()
+}
+
+///|
 let sample_readme : String =
   #|# mooncoder 插件
   #|
@@ -456,7 +607,7 @@ let sample_readme : String =
   #|
   #|- `name`：插件唯一名（必填）
   #|- `description` / `version`：说明与版本
-  #|- `enabled`：默认 true；也可写 `"disabled": true`
+  #|- `enabled`：安全默认关闭，需显式 `true` 才启用；也可写 `"disabled": true` 关闭
   #|- `tools`：工具数组，每个工具包含：
   #|  - `name`：工具名（对外会自动加 `plugin_<插件名>_` 前缀）
   #|  - `description`：给模型看的说明
@@ -471,7 +622,23 @@ let sample_readme : String =
   #|`{args_file}` 会替换为这个文件的带引号路径；如果命令里没有该占位符，
   #|路径会自动追加到命令末尾。命令输出（stdout/stderr）作为工具结果返回。
   #|
-  #|示例见 `hello/plugin.json` 与 `hello/hello.cmd`。
+  #|- `search_providers`：可选的搜索后端数组，启用后接入核心 `web_search`
+  #|  （`auto` 回退链末尾追加；也可用 `provider` 参数或环境变量
+  #|  `MOONCODER_SEARCH_PROVIDER` 单独指定）。每个后端字段：
+  #|  - `name`：后端名（小写字母/数字/`_`/`-`，不能与内置名冲突）
+  #|  - `label` / `description`：显示名与说明
+  #|  - `url`：请求地址（`http://` 或 `https://`），支持 `{query}` 等占位符
+  #|  - `method`：`GET`（默认）或 `POST`；`headers`：请求头对象；`body`：请求体模板
+  #|  - `api_key_env`：密钥环境变量名；模板可用 `{api_key}` / `{api_key_json}`
+  #|  - `response_format`：`json`（默认）/ `rss` / `firecrawl` / `exa`
+  #|  - `items_path`（默认 `results`，点号路径，`.` 表示根）、
+  #|    `title_field` / `url_field` / `snippet_field`（默认 `title` / `url` / `snippet`）
+  #|  - `timeout_ms`（1000..60000，默认 15000）；`enabled` 默认 true / `disabled: true` 可关
+  #|
+  #|模板占位符：`{query}`（URL 中自动百分号编码）、`{query_json}`（带引号 JSON 字符串）、
+  #|`{api_key}`（URL 中自动编码）、`{api_key_json}`、`{max_results}`。
+  #|
+  #|示例见 `hello/plugin.json`、`hello/hello.cmd` 与 `search-example/plugin.json`。
   #|
 
 ///|
@@ -506,6 +673,27 @@ let sample_echo_cmd : String =
   #|
 
 ///|
+let sample_search_manifest : String =
+  #|{
+  #|  "name": "search-example",
+  #|  "description": "示例搜索插件：声明式 HTTP 搜索后端（默认禁用；启用后可在 web_search 中用 provider=bing_plugin_example 指定，或追加到 auto 回退链末尾）",
+  #|  "version": "1.0.0",
+  #|  "enabled": false,
+  #|  "search_providers": [
+  #|    {
+  #|      "name": "bing_plugin_example",
+  #|      "label": "Bing RSS 插件示例",
+  #|      "description": "用 search_providers 配置 Bing RSS 搜索接口（无需密钥）",
+  #|      "url": "https://www.bing.com/search?format=rss&q={query}&setlang=zh-CN",
+  #|      "method": "GET",
+  #|      "response_format": "rss",
+  #|      "timeout_ms": 15000
+  #|    }
+  #|  ]
+  #|}
+  #|
+
+///|
 /// Scaffold a sample plugin under `<base_dir>\plugins`. Safe to call repeatedly
 /// (existing files are left untouched). Returns a human-readable notice.
 pub fn ensure_sample(base_dir : String) -> String {
@@ -525,5 +713,11 @@ pub fn ensure_sample(base_dir : String) -> String {
   if !@mooncoder.js_path_exists(echo) {
     @mooncoder.js_write_file(echo, sample_echo_cmd)
   }
-  "已创建示例插件：plugins\\hello（工具 plugin_hello_echo）"
+  let search_example = join_path(root, "search-example")
+  @mooncoder.ensure_dir(search_example)
+  let search_manifest = join_path(search_example, "plugin.json")
+  if !@mooncoder.js_path_exists(search_manifest) {
+    @mooncoder.js_write_file(search_manifest, sample_search_manifest)
+  }
+  "已创建示例插件：plugins\\hello（工具 plugin_hello_echo）与 plugins\\search-example（搜索后端 bing_plugin_example，默认禁用，在 设置→搜索 或 设置→插件 启用）"
 }

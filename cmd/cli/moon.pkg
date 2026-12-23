@@ -1,5 +1,7 @@
 import {
   "mooncoder" @mooncoder,
+  "mooncoder/plugin" @plugin,
+  "moonbitlang/core/async",
 }
 
 supported_targets = "native"

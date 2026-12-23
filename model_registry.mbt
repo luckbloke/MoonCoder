@@ -182,6 +182,40 @@ pub fn ui_prefs_base_url(ui_json : String) -> String {
 }
 
 ///|
+/// `mooncoder-ui.json` 里被禁用的插件名（`plugins.disabled`）。
+pub fn ui_prefs_plugin_disabled(ui_json : String) -> Array[String] {
+  let out : Array[String] = []
+  if ui_json == "" || ui_json.has_prefix("ERROR:") {
+    return out
+  }
+  let parsed : @json.Json = try @json.parse(ui_json) catch {
+    _ => return out
+  }
+  match parsed {
+    @json.Object(map) =>
+      match map.get("plugins") {
+        Some(@json.Object(pm)) =>
+          match pm.get("disabled") {
+            Some(@json.Array(items)) =>
+              for item in items {
+                match item {
+                  @json.String(s) =>
+                    if s.trim() != "" {
+                      out.push(s.trim().to_owned())
+                    }
+                  _ => ()
+                }
+              }
+            _ => ()
+          }
+        _ => ()
+      }
+    _ => ()
+  }
+  out
+}
+
+///|
 /// 找 `mooncoder-ui.json`：当前目录 → exe 目录 → exe 上级（`dist/` 与源码根同级）。
 pub fn ui_json_path() -> String {
   let exe = exe_dir()

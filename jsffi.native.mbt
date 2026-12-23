@@ -99,6 +99,8 @@ extern "C" fn c_exec_capture(
   exit_out : FixedArray[Byte],
 ) -> Int = "mc_exec_capture"
 
+extern "C" fn c_kill_tree(pid : Int) -> Int = "mc_kill_tree"
+
 #borrow(path)
 extern "C" fn c_shell_open(path : Bytes) -> Unit = "mc_shell_open"
 
@@ -188,6 +190,18 @@ pub fn print_str(s : String) -> Unit {
     s
   }
   let f = c_iob(1)
+  let _ = c_fputs(cstr(text), f)
+  let _ = c_fflush(f)
+}
+
+/// Unbuffered stderr write（不污染 stdout 管道，供 CLI 拒绝/提示信息使用）。
+pub fn print_err_str(s : String) -> Unit {
+  let text = if g_console_out.val && !g_console_pictographs_ok.val {
+    console_strip_pictographs(s)
+  } else {
+    s
+  }
+  let f = c_iob(2)
   let _ = c_fputs(cstr(text), f)
   let _ = c_fflush(f)
 }
@@ -380,6 +394,11 @@ pub fn SyncExecRaw::combined(self : SyncExecRaw) -> String {
   } else {
     self.stdout + "\n" + self.stderr
   }
+}
+
+/// 递归结束指定 PID 及其全部后代进程（取消/超时清理用）。
+pub fn js_kill_tree(pid : Int) -> Unit {
+  ignore(c_kill_tree(pid))
 }
 
 ///|
@@ -863,6 +882,137 @@ pub fn js_http_post(url : String, body : String, api_key : String) -> String {
   )
   let _ = c_delete_file(cstr(body_file))
   out
+}
+
+///|
+/// 同步 HTTP 请求（curl）：返回 (HTTP 状态码, 响应体)。状态码 0 表示传输失败，
+/// 此时响应体是 curl 的错误输出。headers 写入临时文件交给 `-H @file`，body
+/// 写入临时文件经 `--data-binary @file` 发送，避免把内容拼进 shell 命令行。
+pub fn js_http_fetch_text(
+  http_method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+) -> (Int, String) {
+  let hdr_file = native_tmp_file("mooncoder-http-hdr-", ".txt")
+  let hs = StringBuilder()
+  for pair in headers {
+    let (k, v) = pair
+    hs.write_string(k)
+    hs.write_string(": ")
+    hs.write_string(v)
+    hs.write_string("\r\n")
+  }
+  js_write_file(hdr_file, hs.to_string())
+  let body_file = if body != "" {
+    let bf = native_tmp_file("mooncoder-http-body-", ".txt")
+    js_write_file(bf, body)
+    bf
+  } else {
+    ""
+  }
+  let secs = if timeout_ms <= 0 {
+    20
+  } else if timeout_ms > 120000 {
+    120
+  } else {
+    (timeout_ms + 999) / 1000
+  }
+  let follow = if http_method == "GET" { "-L " } else { "" }
+  let body_args = if body_file != "" {
+    "--data-binary @\"" + body_file + "\" "
+  } else {
+    ""
+  }
+  let marker = "__MC_HTTP_STATUS__:"
+  let cmd = "curl -sS " +
+    follow +
+    "--max-time " +
+    secs.to_string() +
+    " -X " +
+    http_method +
+    " -H \"@" +
+    hdr_file +
+    "\" " +
+    body_args +
+    "\"" +
+    url +
+    "\" -w \"\\n" +
+    marker +
+    "%{http_code}\""
+  let raw = run_capture(cmd)
+  let _ = c_delete_file(cstr(hdr_file))
+  if body_file != "" {
+    let _ = c_delete_file(cstr(body_file))
+  }
+  match raw.rev_find(marker) {
+    Some(i) => {
+      let code_text = raw[i + marker.length():].trim().to_owned()
+      let status = @string.parse_int(code_text) catch { _ => 0 }
+      (status, raw[:i].trim().to_owned())
+    }
+    None => (0, raw.trim().to_owned())
+  }
+}
+
+///|
+/// 网页抓取用同步 GET：跟随重定向（仅 http/https）、自动解压（--compressed）、
+/// 限制超时与响应大小。返回 (HTTP 状态码, 响应文本)；状态码 0 表示传输失败。
+/// 调用方须保证 url 已做字符校验（不含双引号/反引号/$/反斜杠等 shell 元字符）。
+pub fn js_http_fetch_get_bounded(
+  url : String,
+  headers : Array[(String, String)],
+  timeout_ms : Int,
+  max_bytes : Int,
+) -> (Int, String) {
+  let hdr_file = native_tmp_file("mooncoder-fetch-hdr-", ".txt")
+  let hs = StringBuilder()
+  for pair in headers {
+    let (k, v) = pair
+    hs.write_string(k)
+    hs.write_string(": ")
+    hs.write_string(v)
+    hs.write_string("\r\n")
+  }
+  js_write_file(hdr_file, hs.to_string())
+  let secs = if timeout_ms <= 0 {
+    20
+  } else if timeout_ms > 120000 {
+    120
+  } else {
+    (timeout_ms + 999) / 1000
+  }
+  let limit = if max_bytes <= 0 { 4194304 } else { max_bytes }
+  let marker = "__MC_HTTP_STATUS__:"
+  let cmd = "curl -sS -L --compressed --proto-redir =http,https --max-time " +
+    secs.to_string() +
+    " --max-filesize " +
+    limit.to_string() +
+    " -H \"@" +
+    hdr_file +
+    "\" \"" +
+    url +
+    "\" -w \"\\n" +
+    marker +
+    "%{http_code}\""
+  let raw = run_capture(cmd)
+  let _ = c_delete_file(cstr(hdr_file))
+  match raw.rev_find(marker) {
+    Some(i) => {
+      let code_text = raw[i + marker.length():].trim().to_owned()
+      let status = @string.parse_int(code_text) catch { _ => 0 }
+      (status, raw[:i].trim().to_owned())
+    }
+    None => {
+      let msg = raw.trim().to_owned()
+      if msg.contains("Maximum file size exceeded") {
+        (0, "响应内容超过大小上限（" + (limit / 1024).to_string() + " KB）")
+      } else {
+        (0, msg)
+      }
+    }
+  }
 }
 
 pub fn js_read_line() -> String {

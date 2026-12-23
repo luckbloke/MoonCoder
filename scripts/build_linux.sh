@@ -116,6 +116,20 @@ patch_gpui_prebuild() {
   sh "$repo_root/scripts/linux/patch_gpui_prebuild.sh" "$repo_root"
 }
 
+# MoonBit's incremental build tracks only native-stub's stub.c, not the
+# stub_*.inc fragments it #includes; refresh stub.c mtime when a fragment is
+# newer so the native stub is recompiled instead of reusing a stale object.
+if [ -f "$repo_root/stub.c" ]; then
+  for inc in "$repo_root"/stub_*.inc; do
+    [ -f "$inc" ] || continue
+    if [ "$inc" -nt "$repo_root/stub.c" ]; then
+      touch "$repo_root/stub.c"
+      printf '==> Refreshed stub.c mtime (newer %s)\n' "${inc##*/}"
+      break
+    fi
+  done
+fi
+
 printf '==> Building CLI (%s)\n' "$profile"
 (
   cd "$repo_root"

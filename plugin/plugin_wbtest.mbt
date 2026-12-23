@@ -155,3 +155,222 @@ test "structured plugin manifest entry interpreter args and legacy command" {
   // 禁用插件后不再产出工具
   assert_eq(tool_defs(list, ["structured"]).length(), 0)
 }
+
+///|
+test "plugin manifest parses search_providers and filters active defs" {
+  let base = plugin_test_base("mooncoder-plugin-search-test")
+  let plugins_dir = plugin_test_join(base, "plugins")
+  let write_plugin = fn(name : String, content : String) {
+    let dir = plugin_test_join(plugins_dir, name)
+    @mooncoder.ensure_dir(dir)
+    @mooncoder.js_write_file(plugin_test_join(dir, "plugin.json"), content)
+  }
+  write_plugin(
+    "searchy",
+    (
+      #|{
+      #|  "name": "searchy",
+      #|  "description": "搜索后端测试插件",
+      #|  "version": "1.0.0",
+      #|  "enabled": true,
+      #|  "search_providers": [
+      #|    {
+      #|      "name": "My_Search",
+      #|      "label": "我的搜索",
+      #|      "description": "完整字段",
+      #|      "url": "https://api.example.com/search",
+      #|      "method": "post",
+      #|      "headers": {
+      #|        "X-Api-Key": "{api_key}",
+      #|        "X-Number": 1,
+      #|        "Bad:Name": "x"
+      #|      },
+      #|      "body": "{\"query\": {query_json}, \"limit\": {max_results}}",
+      #|      "api_key_env": "MY_SEARCH_KEY",
+      #|      "response_format": "bing_rss",
+      #|      "items_path": "data.items",
+      #|      "title_field": "name",
+      #|      "url_field": "link",
+      #|      "snippet_field": "desc",
+      #|      "timeout_ms": 500
+      #|    },
+      #|    {
+      #|      "name": "plain",
+      #|      "url": "https://example.com/search?q={query}",
+      #|      "items_path": ""
+      #|    },
+      #|    {
+      #|      "name": "bing",
+      #|      "url": "https://example.com/reserved"
+      #|    },
+      #|    {
+      #|      "name": "ftp_only",
+      #|      "url": "ftp://example.com/search"
+      #|    },
+      #|    {
+      #|      "name": "bad_method",
+      #|      "url": "https://example.com/",
+      #|      "method": "PUT"
+      #|    },
+      #|    {
+      #|      "name": "bad_format",
+      #|      "url": "https://example.com/",
+      #|      "response_format": "yaml"
+      #|    },
+      #|    {
+      #|      "name": "off1",
+      #|      "url": "https://example.com/",
+      #|      "disabled": true
+      #|    },
+      #|    {
+      #|      "name": "off2",
+      #|      "url": "https://example.com/",
+      #|      "enabled": false
+      #|    }
+      #|  ]
+      #|}
+    ),
+  )
+  write_plugin(
+    "offplug",
+    (
+      #|{
+      #|  "name": "offplug",
+      #|  "enabled": true,
+      #|  "search_providers": [
+      #|    {
+      #|      "name": "shared",
+      #|      "label": "Shared First",
+      #|      "url": "https://example.com/shared",
+      #|      "response_format": "exa_sse"
+      #|    },
+      #|    {
+      #|      "name": "offplug_only",
+      #|      "url": "https://example.com/only"
+      #|    }
+      #|  ]
+      #|}
+    ),
+  )
+  write_plugin(
+    "shared2",
+    (
+      #|{
+      #|  "name": "shared2",
+      #|  "enabled": true,
+      #|  "search_providers": [
+      #|    {
+      #|      "name": "shared",
+      #|      "label": "Shared Second",
+      #|      "url": "https://example.com/shared2"
+      #|    }
+      #|  ]
+      #|}
+    ),
+  )
+  write_plugin(
+    "disabledplug",
+    (
+      #|{
+      #|  "name": "disabledplug",
+      #|  "enabled": true,
+      #|  "search_providers": [
+      #|    {
+      #|      "name": "from_disabled_plugin",
+      #|      "url": "https://example.com/disabled"
+      #|    }
+      #|  ]
+      #|}
+    ),
+  )
+  write_plugin(
+    "manifest_off",
+    (
+      #|{
+      #|  "name": "manifest_off",
+      #|  "enabled": false,
+      #|  "search_providers": [
+      #|    {
+      #|      "name": "never",
+      #|      "url": "https://example.com/never"
+      #|    }
+      #|  ]
+      #|}
+    ),
+  )
+  let list = discover(base)
+  // 固定顺序，避免依赖文件系统目录枚举顺序
+  let ordered : Array[Plugin] = []
+  for wanted in ["searchy", "offplug", "shared2", "disabledplug", "manifest_off"] {
+    for p in list {
+      if p.name() == wanted {
+        ordered.push(p)
+      }
+    }
+  }
+  assert_eq(ordered.length(), 5)
+  let mut searchy : Plugin? = None
+  for p in ordered {
+    if p.name() == "searchy" {
+      searchy = Some(p)
+    }
+  }
+  let sp_list = match searchy {
+    Some(p) => p.search_providers()
+    None => {
+      assert_true(false)
+      []
+    }
+  }
+  assert_eq(sp_list.length(), 2)
+  let full = sp_list[0]
+  assert_eq(full.name(), "my_search")
+  assert_eq(full.label(), "我的搜索")
+  assert_eq(full.description(), "完整字段")
+  assert_eq(full.plugin_name(), "searchy")
+  assert_eq(full.http_method(), "POST")
+  assert_eq(full.response_format(), "rss")
+  assert_eq(full.items_path(), "data.items")
+  assert_eq(full.title_field(), "name")
+  assert_eq(full.url_field(), "link")
+  assert_eq(full.snippet_field(), "desc")
+  assert_eq(full.api_key_env(), "MY_SEARCH_KEY")
+  assert_eq(full.timeout_ms(), 1000)
+  assert_eq(full.headers().length(), 1)
+  assert_eq(full.headers()[0].0, "X-Api-Key")
+  assert_eq(full.headers()[0].1, "{api_key}")
+  assert_true(full.body().contains("{query_json}"))
+  let plain = sp_list[1]
+  assert_eq(plain.name(), "plain")
+  assert_eq(plain.label(), "plain")
+  assert_eq(plain.http_method(), "GET")
+  assert_eq(plain.response_format(), "json")
+  assert_eq(plain.items_path(), ".")
+  assert_eq(plain.title_field(), "title")
+  assert_eq(plain.url_field(), "url")
+  assert_eq(plain.snippet_field(), "snippet")
+  assert_eq(plain.timeout_ms(), 15000)
+  let defs = search_provider_defs(ordered, ["disabledplug"])
+  assert_eq(defs.length(), 4)
+  assert_eq(defs[0].name(), "my_search")
+  assert_eq(defs[1].name(), "plain")
+  assert_eq(defs[2].name(), "shared")
+  assert_eq(defs[2].label(), "Shared First")
+  assert_eq(defs[2].response_format(), "exa")
+  assert_eq(defs[3].name(), "offplug_only")
+  assert_eq(count_search_providers(ordered, ["disabledplug"]), 4)
+  // 禁用 searchy 后其搜索后端不再产出；disabledplug 恢复，shared2 的 shared 仍去重
+  let defs_no_searchy = search_provider_defs(ordered, ["searchy"])
+  assert_eq(defs_no_searchy.length(), 3)
+  let names : Array[String] = []
+  for d in defs_no_searchy {
+    names.push(d.name())
+  }
+  assert_true(names.contains("shared"))
+  assert_true(names.contains("offplug_only"))
+  assert_true(names.contains("from_disabled_plugin"))
+  assert_true(!names.contains("my_search"))
+  assert_true(!names.contains("plain"))
+  assert_eq(count_search_providers(ordered, ["searchy"]), 3)
+}
+

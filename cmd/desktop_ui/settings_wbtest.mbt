@@ -325,6 +325,31 @@ test "集成分区高度：飞书 3 字段 + 泛微 6 字段按两列算 = 498" 
 }
 
 ///|
+test "搜索分区高度：空列表与插件后端行数一致" {
+  assert_eq(desktop_search_section_height([]), 304.0)
+  let def = @mooncoder.SearchProviderDef::make(
+    "demo",
+    "p",
+    "https://example.com/?q={query}",
+  )
+  let p = @plugin.Plugin::make(
+    "p",
+    "",
+    "1.0.0",
+    true,
+    "",
+    "",
+    [],
+    search_providers=[def],
+  )
+  let plugins = [p]
+  assert_eq(desktop_search_provider_rows(plugins).length(), 1)
+  assert_eq(desktop_search_section_height(plugins), 294.0)
+  let panel_h = desktop_settings_panel_height(780.0, 294.0)
+  assert_eq(desktop_settings_scroll_max(294.0, panel_h), 0.0)
+}
+
+///|
 test "ui.json：真实序列化器产出的是合法 JSON（回归：曾拼出非法文档）" {
   // 审计 P2-5 引入表驱动后，save 曾把分区名拼成 `,""permissions":{`
   // （json_escape 自带引号）且顶层首字段漏逗号——写出去的配置下次启动解析失败，

@@ -641,11 +641,19 @@ pub async fn exec_program_async(
 ) -> ExecResult raise {
   let start = js_now_ms()
   let cwdv = if cwd == "" { "." } else { cwd }
-  let outcome : ExecResult? = @async.with_timeout_opt(
-    timeout_ms,
-    async fn() {
-      try {
-        let res = @process.run(
+  let mut stdout_bytes : Bytes = b""
+  let mut stderr_bytes : Bytes = b""
+  let mut exit_code = -1
+  let mut timed_out = false
+  let mut spawn_error = ""
+  // 用 @process.spawn 而不是 @process.run：拿到 pid 才能在超时/取消时递归结束
+  // 整棵进程树。@process 的 CancellationHandler 未导出构造器，默认 handler 只杀
+  // 直接子进程，PowerShell 派生的 python/node/服务进程会残留。
+  @async.with_task_group(async fn(group) {
+    let child = try {
+      Some(
+        @process.spawn(
+          group,
           program[:],
           args[:],
           cwd=cwdv[:],
@@ -654,38 +662,79 @@ pub async fn exec_program_async(
           stderr=@process.ProcessOutput::Collect,
           no_console_window=true,
           accepted_exit_code=fn(_code) { true },
-        )
-        {
-          stdout: decode_console(res.stdout_binary()),
-          stderr: decode_console(res.stderr_binary()),
-          exit_code: res.exit_code.to_int(),
-          timed_out: false,
-          duration_ms: 0,
-          spawn_error: "",
-        }
-      } catch {
-        e => {
-          stdout: "",
-          stderr: "",
-          exit_code: -1,
-          timed_out: false,
-          duration_ms: 0,
-          spawn_error: "启动 \{program} 失败: \{e}",
-        }
+        ),
+      )
+    } catch {
+      e => {
+        spawn_error = "启动 \{program} 失败: \{e}"
+        None
       }
-    },
-  )
+    }
+    match child {
+      Some(c) => {
+        let pid = c.pid
+        let finished : Ref[Bool] = Ref(false)
+        // 外部取消（协程被取消）时兜底：同步结束整棵进程树，随后 @process
+        // 内部的清理会立即看到主进程退出，不会卡在默认的 5 秒优雅退出。
+        defer {
+          if !finished.val {
+            js_kill_tree(pid.to_int())
+          }
+        }
+        let out_stream = c.stdout
+        let err_stream = c.stderr
+        let out_task = group.spawn(async fn() {
+          defer out_stream.close()
+          out_stream.read_all()
+        })
+        let err_task = group.spawn(async fn() {
+          defer err_stream.close()
+          err_stream.read_all()
+        })
+        let timer : @async.Task[Unit]? = if timeout_ms > 0 {
+          Some(
+            group.spawn(async fn() {
+              @async.sleep(timeout_ms)
+              if !finished.val {
+                timed_out = true
+                js_kill_tree(pid.to_int())
+              }
+            }),
+          )
+        } else {
+          None
+        }
+        let code = c.wait()
+        finished.val = true
+        match timer {
+          Some(t) => t.cancel()
+          None => ()
+        }
+        exit_code = code.to_int()
+        stdout_bytes = out_task.wait()
+        stderr_bytes = err_task.wait()
+      }
+      None => ()
+    }
+  })
   let elapsed = (js_now_ms() - start).to_int()
-  match outcome {
-    Some(r) => { ..r, duration_ms: elapsed }
-    None => {
+  if spawn_error != "" {
+    return {
       stdout: "",
       stderr: "",
       exit_code: -1,
-      timed_out: true,
+      timed_out: false,
       duration_ms: elapsed,
-      spawn_error: "",
+      spawn_error,
     }
+  }
+  {
+    stdout: decode_console(stdout_bytes),
+    stderr: decode_console(stderr_bytes),
+    exit_code: if timed_out { -1 } else { exit_code },
+    timed_out,
+    duration_ms: elapsed,
+    spawn_error: "",
   }
 }
 
@@ -776,6 +825,39 @@ pub async fn exec_powershell_async(
   exec_program_async("powershell", powershell_args(script), cwd~, timeout_ms~)
 }
 
+///|
+/// shell 执行计划：把 `resolve_shell_kind` 的结果规整成具体执行方式，
+/// 同步 `exec_shell_sync` 与异步 `exec_shell_async` 共用同一份包装逻辑。
+priv enum ShellPlan {
+  PowerShell(String) // 已包装的完整 PowerShell 脚本
+  Cmd(String)        // cmd /c 的命令体（含 UTF-8 代码页设置）
+  Sh(String)         // /bin/sh -c 的命令体
+}
+
+///|
+/// 纯函数：解析 shell 参数并构造执行计划；参数非法时返回可读错误。
+fn plan_shell_command(cmd : String, shell : String) -> Result[ShellPlan, String] {
+  match resolve_shell_kind(shell) {
+    Err(msg) => Err(msg)
+    Ok("cmd") => Ok(Cmd("chcp 65001 >nul & " + cmd))
+    Ok("powershell") => Ok(PowerShell(powershell_shell_script(cmd)))
+    Ok(_) => Ok(Sh(cmd))
+  }
+}
+
+///|
+/// shell 层错误结果（参数非法等，未真正启动进程）。
+fn shell_error_result(msg : String) -> ExecResult {
+  {
+    stdout: "",
+    stderr: "",
+    exit_code: -1,
+    timed_out: false,
+    duration_ms: 0,
+    spawn_error: msg,
+  }
+}
+
 /// 通过系统 shell 同步执行命令（Windows: 默认 PowerShell，可指定 cmd；POSIX: /bin/sh）。
 pub fn exec_shell_sync(
   cmd : String,
@@ -784,24 +866,16 @@ pub fn exec_shell_sync(
   shell~ : String = "auto",
 ) -> ExecResult {
   let start = js_now_ms()
-  match resolve_shell_kind(shell) {
-    Err(msg) =>
-      {
-        stdout: "",
-        stderr: "",
-        exit_code: -1,
-        timed_out: false,
-        duration_ms: 0,
-        spawn_error: msg,
-      }
-    Ok("cmd") => {
-      let raw = js_exec_sync("cmd /c chcp 65001 >nul & " + cmd, cwd, timeout_ms)
+  match plan_shell_command(cmd, shell) {
+    Err(msg) => shell_error_result(msg)
+    Ok(Cmd(body)) => {
+      let raw = js_exec_sync("cmd /c " + body, cwd, timeout_ms)
       raw_to_exec(raw, "cmd", start)
     }
-    Ok("powershell") =>
-      exec_powershell_sync(powershell_shell_script(cmd), cwd~, timeout_ms~)
-    Ok(_) => {
-      let raw = js_exec_sync(cmd, cwd, timeout_ms)
+    Ok(PowerShell(script)) =>
+      exec_powershell_sync(script, cwd~, timeout_ms~)
+    Ok(Sh(body)) => {
+      let raw = js_exec_sync(body, cwd, timeout_ms)
       raw_to_exec(raw, "sh", start)
     }
   }
@@ -814,27 +888,14 @@ pub async fn exec_shell_async(
   timeout_ms~ : Int = 120000,
   shell~ : String = "auto",
 ) -> ExecResult raise {
-  match resolve_shell_kind(shell) {
-    Err(msg) =>
-      {
-        stdout: "",
-        stderr: "",
-        exit_code: -1,
-        timed_out: false,
-        duration_ms: 0,
-        spawn_error: msg,
-      }
-    Ok("cmd") =>
-      exec_program_async(
-        "cmd",
-        ["/d", "/c", "chcp 65001 >nul & " + cmd],
-        cwd~,
-        timeout_ms~,
-      )
-    Ok("powershell") =>
-      exec_powershell_async(powershell_shell_script(cmd), cwd~, timeout_ms~)
-    Ok(_) =>
-      exec_program_async("/bin/sh", ["-c", cmd], cwd~, timeout_ms~)
+  match plan_shell_command(cmd, shell) {
+    Err(msg) => shell_error_result(msg)
+    Ok(Cmd(body)) =>
+      exec_program_async("cmd", ["/d", "/c", body], cwd~, timeout_ms~)
+    Ok(PowerShell(script)) =>
+      exec_powershell_async(script, cwd~, timeout_ms~)
+    Ok(Sh(body)) =>
+      exec_program_async("/bin/sh", ["-c", body], cwd~, timeout_ms~)
   }
 }
 
@@ -868,6 +929,150 @@ fn save_full_output(content : String, cwd : String) -> String {
   path
 }
 
+///|
+fn clixml_hex4(s : String, start : Int) -> Int {
+  if start + 4 > s.length() {
+    return -1
+  }
+  let mut v = 0
+  for k in 0..<4 {
+    let cu = s.code_unit_at(start + k).to_int()
+    let d = if cu >= 0x30 && cu <= 0x39 {
+      cu - 0x30
+    } else if cu >= 0x41 && cu <= 0x46 {
+      cu - 0x41 + 10
+    } else if cu >= 0x61 && cu <= 0x66 {
+      cu - 0x61 + 10
+    } else {
+      -1
+    }
+    if d < 0 {
+      return -1
+    }
+    v = v * 16 + d
+  }
+  v
+}
+
+/// 解码 PowerShell CLIXML 的 `_xHHHH_` 转义（UTF-16 码元序列，含代理对）。
+fn decode_clixml_escapes(s : String) -> String {
+  let sb = StringBuilder()
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    if i + 6 < n && s[i] == '_' && (s[i + 1] == 'x' || s[i + 1] == 'X') &&
+      s[i + 6] == '_' {
+      let hi = clixml_hex4(s, i + 2)
+      if hi >= 0 {
+        if hi >= 0xD800 && hi < 0xDC00 && i + 13 < n && s[i + 7] == '_' &&
+          (s[i + 8] == 'x' || s[i + 8] == 'X') && s[i + 13] == '_' {
+          let lo = clixml_hex4(s, i + 9)
+          if lo >= 0xDC00 && lo < 0xE000 {
+            let cp = ((hi - 0xD800) << 10) + (lo - 0xDC00) + 0x10000
+            sb.write_char(cp.unsafe_to_char())
+            i += 14
+            continue
+          }
+        }
+        sb.write_char(hi.unsafe_to_char())
+        i += 7
+        continue
+      }
+    }
+    sb.write_char(s.code_unit_at(i).unsafe_to_char())
+    i += 1
+  }
+  sb.to_string()
+}
+
+///|
+fn decode_xml_entities(s : String) -> String {
+  s.replace_all(old="&lt;", new="<")
+  .replace_all(old="&gt;", new=">")
+  .replace_all(old="&quot;", new="\"")
+  .replace_all(old="&apos;", new="'")
+  .replace_all(old="&amp;", new="&")
+}
+
+/// 清理 PowerShell 重定向 stderr 时产生的 `#< CLIXML` / `<Objs ...>` 噪声，
+/// 提取 `<S S="Error">` 等可读文本并解码转义；普通输出原样返回。
+pub fn clean_clixml(raw : String) -> String {
+  let trimmed = raw.trim().to_owned()
+  if !raw.contains("#< CLIXML") && !trimmed.contains("<Objs") {
+    return raw
+  }
+  let sb = StringBuilder()
+  let mut found = false
+  let mut rest = raw
+  while true {
+    match rest.find("<S ") {
+      Some(start) => {
+        let after = rest[start + 3:].to_owned()
+        match after.find(">") {
+          Some(gt) => {
+            let body = after[gt + 1:].to_owned()
+            match body.find("</S>") {
+              Some(end) => {
+                if found {
+                  sb.write_char('\n')
+                }
+                found = true
+                sb.write_string(body[0:end].to_owned())
+                rest = body[end + 4:].to_owned()
+              }
+              None => break
+            }
+          }
+          None => break
+        }
+      }
+      None => break
+    }
+  }
+  let text = if found {
+    sb.to_string()
+  } else {
+    // 没有 <S> 片段：去掉 #< CLIXML 头与所有 XML 标签，保留标签外文本。
+    let no_header = trimmed.replace_all(old="#< CLIXML", new="")
+    let stripped = StringBuilder()
+    let mut in_tag = false
+    for ch in no_header {
+      if ch == '<' {
+        in_tag = true
+      } else if ch == '>' {
+        in_tag = false
+      } else if !in_tag {
+        stripped.write_char(ch)
+      }
+    }
+    stripped.to_string()
+  }
+  let decoded = decode_xml_entities(decode_clixml_escapes(text))
+  decoded.trim().to_owned()
+}
+
+/// 常见 shell 方言/参数错误的精简提示。
+fn shell_dialect_hint(r : ExecResult, out : String, err : String) -> String {
+  if r.timed_out || r.exit_code == 0 || !is_windows() {
+    return ""
+  }
+  let lower = (out + "\n" + err).to_lower()
+  let not_recognized = lower.contains("is not recognized as the name of a cmdlet") ||
+    lower.contains("commandnotfoundexception") ||
+    lower.contains("不是内部或外部命令") ||
+    (lower.contains("无法将") && lower.contains("项识别为"))
+  if not_recognized {
+    return "提示: 当前命令在 PowerShell 中执行（run_command 默认 shell）；cmd 风格命令/语法请改写为 PowerShell 等价写法，或传 shell:\"cmd\"。"
+  }
+  let bad_param = lower.contains("positional parameter cannot be found") ||
+    lower.contains("找不到接受实际参数") ||
+    lower.contains("parameter cannot be found that matches parameter name")
+  if bad_param {
+    return "提示: 参数写法不符合 PowerShell 语法（例如 cmd 风格 /X 开关）；请检查参数，或改用 shell:\"cmd\"。"
+  }
+  ""
+}
+
 /// 把结构化结果渲染成给模型看的文本：退出码/超时/耗时 + 分开的 stdout/stderr，
 /// 过长时截断并把完整日志写入托管文件（末尾给出路径）。
 pub fn render_exec_result(
@@ -885,8 +1090,12 @@ pub fn render_exec_result(
   if r.timed_out {
     sb.write_string("ERROR: 进程执行超时，已被终止\n")
   }
-  let out = r.stdout.trim().to_owned()
-  let err = r.stderr.trim().to_owned()
+  let out = clean_clixml(r.stdout).trim().to_owned()
+  let err = clean_clixml(r.stderr).trim().to_owned()
+  let hint = shell_dialect_hint(r, out, err)
+  if hint != "" {
+    sb.write_string(hint + "\n")
+  }
   let body = StringBuilder()
   if out == "" && err == "" {
     if r.timed_out {

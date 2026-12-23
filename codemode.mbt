@@ -212,6 +212,11 @@ fn execute_code_mode_sync(
   args_json : String,
   cwd : String,
   sandbox_paths~ : Bool,
+  allowed_tools~ : Array[String] = [],
+  dangerous~ : Array[String] = [],
+  confirm~ : (String, String) -> Bool = fn(_, _) { true },
+  rules~ : Array[PermissionRule] = [],
+  policy_rules~ : Array[PermissionRule] = [],
 ) -> String {
   match parse_code_plan(args_json) {
     Err(msg) => "ERROR: " + msg
@@ -230,7 +235,16 @@ fn execute_code_mode_sync(
           step.tool,
           args_sub,
         )
-        let out = execute_tool(call, workdir=cwd, sandbox_paths~)
+        let out = execute_tool(
+          call,
+          workdir=cwd,
+          sandbox_paths~,
+          allowed_tools~,
+          dangerous~,
+          confirm~,
+          rules~,
+          policy_rules~,
+        )
         vars.push((step.id, out))
         results.push({ id: step.id, tool: step.tool, output: out })
         if stop_on_error && out.has_prefix("ERROR") {

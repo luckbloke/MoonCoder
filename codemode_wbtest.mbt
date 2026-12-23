@@ -191,6 +191,89 @@ async test "code mode inherits allowed tools and permission rules" {
 }
 
 ///|
+test "code mode sync inherits allowed tools, rules, sandbox and confirm" {
+  set_permission_rules([], [])
+  let base = code_mode_test_base()
+  // 白名单包含 code_mode 与 read_file，但步骤里的 write_file 仍被拒绝
+  let plan_write =
+    #|{"steps":[{"id":"w","tool":"write_file","arguments":{"path":"sync-denied.txt","content":"x"}}]}
+  let out_allowed = execute_tool(
+    ToolCall::make("csy1", "code_mode", plan_write),
+    workdir=base,
+    allowed_tools=["code_mode", "read_file"],
+    dangerous=[],
+    confirm=fn(_, _) { true },
+    rules=[],
+  )
+  assert_true(out_allowed.contains("不允许使用工具 write_file"))
+  assert_true(!js_path_exists(test_path([base, "sync-denied.txt"])))
+  // 权限规则 deny 同样作用于同步步骤
+  let plan_cmd =
+    #|{"steps":[{"id":"c","tool":"run_command","arguments":{"command":"echo sync-secret"}}]}
+  let out_denied = execute_tool(
+    ToolCall::make("csy2", "code_mode", plan_cmd),
+    workdir=base,
+    dangerous=[],
+    confirm=fn(_, _) { true },
+    rules=perm_test_rules(["deny run_command echo sync-secret"]),
+  )
+  assert_true(out_denied.contains("权限规则拒绝执行"))
+  // 沙箱越界写被拒绝
+  let escape_rel = if is_windows() {
+    "..\\sync-code-outside.txt"
+  } else {
+    "../sync-code-outside.txt"
+  }
+  let plan_escape = "{\"steps\":[{\"id\":\"w\",\"tool\":\"write_file\",\"arguments\":{\"path\":" +
+    json_escape(escape_rel) +
+    ",\"content\":\"x\"}}]}"
+  let out_escape = execute_tool(
+    ToolCall::make("csy3", "code_mode", plan_escape),
+    workdir=base,
+    sandbox_paths=true,
+    dangerous=[],
+    confirm=fn(_, _) { true },
+    rules=[],
+  )
+  assert_true(out_escape.contains("工作区之外"))
+  assert_true(!js_path_exists(test_path([base, "..", "sync-code-outside.txt"])))
+  // 危险步骤必须走外层确认回调；拒绝后不执行
+  let confirm_calls = Ref(0)
+  let plan_step =
+    #|{"steps":[{"id":"w","tool":"write_file","arguments":{"path":"sync-confirm.txt","content":"x"}}]}
+  let out_refused = execute_tool(
+    ToolCall::make("csy4", "code_mode", plan_step),
+    workdir=base,
+    dangerous=["write_file"],
+    confirm=fn(_, _) {
+      confirm_calls.val = confirm_calls.val + 1
+      false
+    },
+    rules=[],
+  )
+  assert_eq(confirm_calls.val, 1)
+  assert_true(out_refused.contains("用户拒绝"))
+  assert_true(!js_path_exists(test_path([base, "sync-confirm.txt"])))
+  // allow 规则跳过默认危险确认
+  let confirm_calls2 = Ref(0)
+  let plan_ok =
+    #|{"steps":[{"id":"w","tool":"write_file","arguments":{"path":"sync-allowed.txt","content":"sync-ok"}}]}
+  let out_ok = execute_tool(
+    ToolCall::make("csy5", "code_mode", plan_ok),
+    workdir=base,
+    dangerous=["write_file"],
+    confirm=fn(_, _) {
+      confirm_calls2.val = confirm_calls2.val + 1
+      true
+    },
+    rules=perm_test_rules(["allow write_file *"]),
+  )
+  assert_eq(confirm_calls2.val, 0)
+  assert_true(out_ok.contains("OK:"))
+  assert_eq(js_read_file(test_path([base, "sync-allowed.txt"])), "sync-ok")
+}
+
+///|
 async test "code mode inherits sandbox and rule allow skips confirm" {
   set_permission_rules([], [])
   let base = code_mode_test_base()

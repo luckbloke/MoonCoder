@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows native (check / test / package / selftest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MoonBit
+        uses: moonbit-community/setup-moonbit@main
+        with:
+          version: latest
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: MoonBit version
+        run: moon version --all
+
+      - name: Update package index
+        run: moon update
+
+      - name: Check (zero errors)
+        run: moon check --target native
+
+      - name: Test
+        run: moon test --target native
+
+      - name: Package (zero warnings, fresh artifacts)
+        run: |
+          $moonHome = Split-Path -Parent (Split-Path -Parent (Get-Command moon).Source)
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\package.ps1 -MoonHome $moonHome
+
+      - name: CLI selftest
+        run: .\dist-win\mooncoder-cli.exe --selftest

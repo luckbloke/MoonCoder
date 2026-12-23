@@ -107,16 +107,16 @@ pub fn trim_trailing_slash(url : String) -> String {
   }
 }
 
-/// Percent-encode one URL path segment.
+/// Percent-encode one URL path segment (UTF-8 bytes, RFC 3986 unreserved kept).
 pub fn percent_encode(s : String) -> String {
   let hex = "0123456789ABCDEF".to_array()
   let sb = StringBuilder()
-  for ch in s {
-    let c = ch.to_int()
+  for b in @utf8.encode(s) {
+    let c = b.to_int()
     let safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
       (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
     if safe {
-      sb.write_char(ch)
+      sb.write_char(c.unsafe_to_char())
     } else {
       sb.write_char('%')
       sb.write_char(hex[(c >> 4) & 0xF])

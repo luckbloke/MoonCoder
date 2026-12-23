@@ -69,6 +69,19 @@ test "ui.json: 读出选中的模型与全局端点" {
 }
 
 ///|
+test "ui.json: 读出被禁用的插件名单" {
+  let ui = "{\"plugins\":{\"disabled\":[\"hello\",\"other\",1,\"\"]}}"
+  let names = ui_prefs_plugin_disabled(ui)
+  assert_eq(names.length(), 2)
+  assert_eq(names[0], "hello")
+  assert_eq(names[1], "other")
+  assert_eq(ui_prefs_plugin_disabled("{\"plugins\":{}}").length(), 0)
+  assert_eq(ui_prefs_plugin_disabled("").length(), 0)
+  assert_eq(ui_prefs_plugin_disabled("ERROR: x").length(), 0)
+  assert_eq(ui_prefs_plugin_disabled("{bad").length(), 0)
+}
+
+///|
 test "model_registry_find_index: 编号 / 名字 / 模型 ID" {
   let rows = model_registry_parse(test_ui_json())
   assert_eq(model_registry_find_index(rows, "1"), Some(0))

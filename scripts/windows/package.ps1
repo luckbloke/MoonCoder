@@ -35,6 +35,7 @@ function Resolve-MoonHome {
   if ($MoonHome) { $candidates += $MoonHome }
   if ($env:MOON_HOME) { $candidates += $env:MOON_HOME }
   $candidates += (Join-Path $root 'toolchain')
+  if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE '.moon') }
   $candidates += (Join-Path $env:LOCALAPPDATA 'moontc')
   foreach ($cand in $candidates) {
     if (-not $cand) { continue }
@@ -51,7 +52,7 @@ function Resolve-MoonHome {
     }
     Write-Host ("  ! 跳过不可用的工具链 {0}（exit {1}）" -f $cand, $code)
   }
-  throw '找不到可用的 moon 工具链（试过 -MoonHome / MOON_HOME / 仓库 toolchain / %LOCALAPPDATA%\moontc）'
+  throw '找不到可用的 moon 工具链（试过 -MoonHome / MOON_HOME / 仓库 toolchain / %USERPROFILE%\.moon / %LOCALAPPDATA%\moontc）'
 }
 
 Write-Host '==> 选择工具链'
@@ -102,6 +103,20 @@ try {
   }
   Write-Host '  · 0 警告'
 
+  # moon 的增量构建只跟踪 native-stub 列表里的 stub.c 本身，不跟踪它 #include
+  # 的 stub_*.inc 片段；只改 .inc 时 moon 会报 "no work to do" 并沿用旧产物。
+  # 若 .inc 比 stub.c 新，先刷新 stub.c 的 mtime 强制重新编译 native stub。
+  $stubC = Join-Path $proj 'stub.c'
+  if (Test-Path $stubC) {
+    $stubTime = (Get-Item $stubC).LastWriteTime
+    $newestInc = Get-ChildItem -Path $proj -Filter '*.inc' -File -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($newestInc -and $newestInc.LastWriteTime -gt $stubTime) {
+      (Get-Item $stubC).LastWriteTime = Get-Date
+      Write-Host ("  · 检测到 .inc 片段更新（{0}），刷新 stub.c 时间戳以触发重编译" -f $newestInc.Name)
+    }
+  }
+
   Write-Host "==> 构建（$Profile）"
   Invoke-MoonBuild 'cmd/desktop'
   Invoke-MoonBuild 'cmd/cli'
@@ -123,7 +138,7 @@ foreach ($p in @($desktopBuild, $cliBuild)) {
 # 这里用「产物 mtime 必须晚于它可能依赖的最新源码 mtime」做门禁，
 # 宁可失败也不要默默发出旧二进制。两个 cmd 包互不依赖，按包各算各的源码集。
 Write-Host '==> 校验产物新鲜度（产物 mtime > 源码 mtime）'
-$srcExt = @('*.mbt', '*.c', '*.h')
+$srcExt = @('*.mbt', '*.c', '*.h', '*.inc')
 $srcNames = @('moon.pkg', 'moon.pkg.json', 'moon.mod', 'moon.mod.json')
 $allSrc = @()
 foreach ($ext in $srcExt) {

@@ -813,6 +813,8 @@ fn emit_transcript(e : EmitCtx) -> Unit {
   }
   let reasoning_rects : Array[(Int, @primitives.Rect)] = []
   let tool_rects : Array[(Int, @primitives.Rect)] = []
+  let tool_entry_rects : Array[(Int, Int, @primitives.Rect)] = []
+  let diff_header_rects : Array[(Int, Int, @primitives.Rect)] = []
   let msg_line_rects : Array[(Int, Int, Int, @primitives.Rect)] = []
   let (sel_m1, sel_o1, sel_m2, sel_o2) = desktop_msg_sel_range(state)
   let sel_visible = sel_m1 >= 0 && (sel_m1 != sel_m2 || sel_o1 != sel_o2)
@@ -855,6 +857,8 @@ fn emit_transcript(e : EmitCtx) -> Unit {
         }
       }
     }
+    let tool_rows_start = rows.length()
+    let tool_entry_rows : Array[Int] = []
     if msg.tool_log.length() > 0 {
       tool_hdr = rows.length()
       let head = if msg.show_tools {
@@ -863,10 +867,38 @@ fn emit_transcript(e : EmitCtx) -> Unit {
         "▸ 工具调用（\{msg.tool_log.length()}）"
       }
       rows.push((head, SMALL_SIZE, theme.dim))
+      // 整组头行本身不可按单条折叠，占一个 -1 保持与 rows 下标对齐
+      tool_entry_rows.push(-1)
       if msg.show_tools {
         for ti, entry in msg.tool_log {
-          for l in desktop_wrap_cached(ctx, "\{index}:t\{ti}", entry, text_w, SMALL_SIZE) {
+          // 多行结果默认折叠为一行头部（像 diff 卡片），点击头部再展开正文
+          let foldable = desktop_tool_entry_foldable(entry)
+          let expanded = desktop_tool_entry_expanded(msg, ti)
+          for l in desktop_wrap_cached(
+            ctx,
+            "\{index}:t\{ti}:h",
+            desktop_tool_entry_header(entry, foldable && expanded),
+            text_w,
+            SMALL_SIZE,
+          ) {
             rows.push((l, SMALL_SIZE, theme.dim))
+            // 可折叠条目的头部行整段可点（首行可能因宽度换行成多行）
+            tool_entry_rows.push(if foldable { ti } else { -1 })
+          }
+          if foldable && expanded {
+            let body = desktop_tool_entry_body(entry)
+            if body != "" {
+              for l in desktop_wrap_cached(
+                ctx,
+                "\{index}:t\{ti}:b",
+                body,
+                text_w,
+                SMALL_SIZE,
+              ) {
+                rows.push((l, SMALL_SIZE, theme.dim))
+                tool_entry_rows.push(-1)
+              }
+            }
           }
         }
       }
@@ -880,6 +912,44 @@ fn emit_transcript(e : EmitCtx) -> Unit {
     } else {
       desktop_wrap_spans_width(msg.text, text_w, FONT_SIZE)
     }
+    // 文件改动卡片（类似 OpenCode）：默认折叠为一行路径 + 增删统计，点击展开逐行 diff。
+    let diff_rows_start = rows.length()
+    let diff_row_bgs : Array[@primitives.Color?] = []
+    let diff_row_hdr : Array[Int] = []
+    for di, d in msg.diffs {
+      let head =
+        (if d.expanded { "▾ " } else { "▸ " }) +
+        d.path +
+        "  +" +
+        d.additions.to_string() +
+        " -" +
+        d.deletions.to_string()
+      rows.push((head, SMALL_SIZE, theme.header))
+      diff_row_bgs.push(Some(theme.panel))
+      diff_row_hdr.push(di)
+      if d.expanded {
+        for li, ln in d.lines {
+          let (fg, bg) = match ln.kind {
+            "add" => (theme.diff_add_fg, Some(theme.diff_add_bg))
+            "del" => (theme.diff_del_fg, Some(theme.diff_del_bg))
+            "meta" => (theme.dim, None)
+            _ => (theme.fg, None)
+          }
+          for l in desktop_wrap_cached(
+            ctx,
+            "\{index}:d\{di}:\{li}",
+            desktop_diff_line_display(ln),
+            text_w,
+            SMALL_SIZE,
+          ) {
+            rows.push((l, SMALL_SIZE, fg))
+            diff_row_bgs.push(bg)
+            diff_row_hdr.push(-1)
+          }
+        }
+      }
+    }
+    let diff_row_count = rows.length() - diff_rows_start
     let content_height = rows.length().to_double() * LINE_HEIGHT
     // message background + role accent bar (always on the left)
     let role_label = if msg.agent != "" {
@@ -961,6 +1031,29 @@ fn emit_transcript(e : EmitCtx) -> Unit {
         (content_right - line_left + 2.0).clamp(min=1.0, max=100000.0),
         height,
       )
+      let diff_row_idx = ri - diff_rows_start
+      let mut diff_hdr_di = -1
+      if diff_row_idx >= 0 && diff_row_idx < diff_row_count {
+        diff_hdr_di = diff_row_hdr[diff_row_idx]
+        match diff_row_bgs[diff_row_idx] {
+          Some(bg) => {
+            let bottom = if top + height > transcript_bottom { transcript_bottom } else { top + height }
+            let clipped_h = bottom - top
+            if clipped_h > 0.0 {
+              e.quad(
+                desktop_rect(
+                  content_left - 6.0,
+                  top,
+                  content_right - content_left + 12.0,
+                  clipped_h,
+                ),
+                bg,
+              )
+            }
+          }
+          None => ()
+        }
+      }
       // 消息文本选择：登记行命中区，并在文字下方绘制高亮
       let si = ri - content_row_start
       if si >= 0 && si < spans.length() {
@@ -1021,6 +1114,16 @@ fn emit_transcript(e : EmitCtx) -> Unit {
       if ri == tool_hdr {
         tool_rects.push((index, bounds))
       }
+      let tool_row_idx = ri - tool_rows_start
+      if tool_row_idx >= 0 && tool_row_idx < tool_entry_rows.length() {
+        let ei = tool_entry_rows[tool_row_idx]
+        if ei >= 0 {
+          tool_entry_rects.push((index, ei, bounds))
+        }
+      }
+      if diff_hdr_di >= 0 {
+        diff_header_rects.push((index, diff_hdr_di, bounds))
+      }
       row_y = top
     }
     if stop {
@@ -1038,6 +1141,8 @@ fn emit_transcript(e : EmitCtx) -> Unit {
     ..l0,
     reasoning_headers: reasoning_rects,
     tool_headers: tool_rects,
+    tool_entry_headers: tool_entry_rects,
+    diff_headers: diff_header_rects,
     msg_line_rects,
   }
 }
@@ -1999,126 +2104,410 @@ fn emit_workspace(e : EmitCtx) -> Unit {
   let ctx = e.ctx
   let hp0 = e.hp0
   let toolbar_top = e.layout.toolbar_top
+  let ws_w = e.layout.workspace_w
   // ---- Workspace panel (right) ----
   let mut workspace_refresh_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   let mut workspace_pick_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   let mut workspace_back_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   let mut workspace_root_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   let workspace_file_rects : Array[(String, @primitives.Rect)] = []
+  let workspace_tab_rects : Array[(String, @primitives.Rect)] = []
+  let workspace_tab_close_rects : Array[(String, @primitives.Rect)] = []
+  let mut browser_url_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut browser_back_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut browser_forward_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut browser_reload_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut browser_body_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut preview_body_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut ws_panel_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
+  let mut ws_content_rect = desktop_rect(0.0, 0.0, 0.0, 0.0)
   let browse = ctx.workspace_browse_path.val
   if ctx.workspace_open.val {
-    let px = state.width - WORKSPACE_W
+    let px = state.width - ws_w
     let panel_top = toolbar_top + TOOLBAR_H
     let panel_h = (state.height - panel_top - STATUS_H).clamp(min=0.0, max=100000.0)
-    e.quad(
-      desktop_rect(px, panel_top, WORKSPACE_W, panel_h),
-      theme.panel,
-    )
+    let panel_bottom = panel_top + panel_h
+    ws_panel_rect = desktop_rect(px, panel_top, ws_w, panel_h)
+    e.quad(ws_panel_rect, theme.panel)
     e.quad(
       desktop_rect(px - 1.0, panel_top, 1.0, panel_h),
       theme.border,
     )
-    e.text(
-      desktop_rect(px + 12.0, panel_top + 9.0, WORKSPACE_W - 110.0, 18.0),
-      "工作区",
-      SMALL_SIZE,
-      theme.header,
-    )
-    workspace_pick_rect = desktop_rect(px + WORKSPACE_W - 96.0, panel_top + 6.0, 54.0, 24.0)
+    // 左边界左右拖动调节宽度：悬停或拖动时高亮 2px 竖条
+    let resize_r = desktop_rect(px - 3.0, panel_top, 6.0, panel_h)
+    if ctx.workspace_resize_drag.val || pt_in(resize_r, hp0) {
+      e.quad(
+        desktop_rect(px - 1.0, panel_top, 2.0, panel_h),
+        theme.accent,
+      )
+    }
+    let content_top = panel_top + WP_TAB_H
+    let content_h = (panel_bottom - content_top).clamp(min=0.0, max=100000.0)
+    ws_content_rect = desktop_rect(px, content_top, ws_w, content_h)
     e.quad(
-      workspace_pick_rect,
-      if pt_in(workspace_pick_rect, hp0) { theme.border } else { theme.msg_user_bg },
+      desktop_rect(px, content_top - 1.0, ws_w, 1.0),
+      theme.border,
     )
-    e.text(
-      desktop_rect(px + WORKSPACE_W - 84.0, panel_top + 9.0, 44.0, 18.0),
-      "选择…",
-      10.5,
-      if pt_in(workspace_pick_rect, hp0) { theme.header } else { theme.fg },
-    )
-    workspace_refresh_rect = desktop_rect(px + WORKSPACE_W - 38.0, panel_top + 6.0, 28.0, 24.0)
-    e.quad(
-      workspace_refresh_rect,
-      if pt_in(workspace_refresh_rect, hp0) { theme.border } else { theme.msg_user_bg },
-    )
-    e.text(
-      desktop_rect(px + WORKSPACE_W - 31.0, panel_top + 9.0, 20.0, 18.0),
-      "↻",
-      SMALL_SIZE,
-      if pt_in(workspace_refresh_rect, hp0) { theme.header } else { theme.fg },
-    )
-    e.text(
-      desktop_rect(px + 12.0, panel_top + 31.0, WORKSPACE_W - 24.0, 16.0),
-      browse,
-      11.0,
-      theme.dim,
-    )
-    e.text(
-      desktop_rect(px + 12.0, panel_top + 50.0, WORKSPACE_W - 24.0, 14.0),
-      "浏览不会改变代理工作目录 · Ctrl 点击插入路径",
-      10.0,
-      theme.dim,
-    )
-    let mut wy = panel_top + 70.0
-    // 浏览路径偏离代理工作区时，提供一键回到根目录。
-    if browse != ctx.workspace_path.val {
-      let r = desktop_rect(px + 8.0, wy, WORKSPACE_W - 16.0, 19.0)
-      let hovered = pt_in(r, hp0)
-      if hovered {
-        e.quad(r, theme.msg_user_bg)
-      }
-      e.text(
-        desktop_rect(px + 12.0, wy + 2.0, WORKSPACE_W - 24.0, 16.0),
-        "⌂  工作区根目录",
-        12.0,
-        if hovered { theme.accent } else { theme.dim },
+    // ---- 顶部标签栏：浏览器 / 已打开的文件 / 文件列表 ----
+    let tab_y = panel_top + 4.0
+    let tab_h = WP_TAB_H - 8.0
+    let tx0 = px + 4.0
+    let browser_w = 50.0
+    let files_w = 40.0
+    let files_x = px + ws_w - 4.0 - files_w
+    let p_gap = 2.0
+    let previews = ctx.workspace_preview_tabs.val
+    let p_start = tx0 + browser_w + p_gap
+    let p_avail = (files_x - p_gap - p_start).clamp(min=0.0, max=100000.0)
+    let p_count = previews.length()
+    let p_w = if p_count > 0 {
+      ((p_avail - p_gap * (p_count - 1).to_double()) / p_count.to_double()).clamp(
+        min=0.0,
+        max=100000.0,
       )
-      workspace_root_rect = r
-      wy += 20.0
+    } else {
+      0.0
     }
-    // 上级目录（盘符根 / 相对路径不显示）
-    let parent = desktop_parent_dir(browse)
-    if parent != "" {
-      let r = desktop_rect(px + 8.0, wy, WORKSPACE_W - 16.0, 19.0)
-      let hovered = pt_in(r, hp0)
-      if hovered {
-        e.quad(r, theme.msg_user_bg)
+    let tab_items : Array[(String, String, @primitives.Rect)] = []
+    tab_items.push(("browser", "浏览器", desktop_rect(tx0, tab_y, browser_w, tab_h)))
+    for k, t in previews {
+      tab_items.push((
+        "file:" + t.path,
+        t.title,
+        desktop_rect(p_start + k.to_double() * (p_w + p_gap), tab_y, p_w, tab_h),
+      ))
+    }
+    tab_items.push(("files", "文件", desktop_rect(files_x, tab_y, files_w, tab_h)))
+    let active_tab = ctx.workspace_tab.val
+    for _, (key, label, rect) in tab_items {
+      let rect_w = rect.size().width()
+      if rect_w < 1.0 {
+        continue
       }
-      e.text(
-        desktop_rect(px + 12.0, wy + 2.0, WORKSPACE_W - 24.0, 16.0),
-        "↰  上级目录",
-        12.0,
-        if hovered { theme.accent } else { theme.dim },
+      let active = active_tab == key
+      let hovered = pt_in(rect, hp0)
+      let is_preview = key.has_prefix("file:")
+      // 预览标签右侧留出 ✕ 关闭按钮；标签过窄时只留极小空隙避免误触。
+      let show_close = is_preview && rect_w >= 30.0
+      let close_r = desktop_rect(
+        rect.left() + (rect_w - 17.0).clamp(min=0.0, max=100000.0),
+        rect.top() + 2.0,
+        15.0,
+        (rect.size().height() - 2.0).clamp(min=1.0, max=100000.0),
       )
-      workspace_back_rect = r
-      wy += 20.0
-    }
-    for f in ctx.workspace_files.val {
-      if wy + 20.0 > state.height {
-        break
+      if active {
+        e.quad(rect, theme.msg_ai_bg)
+      } else if hovered {
+        e.quad(rect, theme.msg_user_bg)
       }
-      let full = desktop_join_path(browse, f)
-      let is_dir = @mooncoder.js_is_dir(full)
-      let r = desktop_rect(px + 8.0, wy, WORKSPACE_W - 16.0, 19.0)
-      let hovered = pt_in(r, hp0)
-      if hovered {
-        e.quad(r, theme.msg_user_bg)
+      if active {
+        e.quad(
+          desktop_rect(
+            rect.left() + 2.0,
+            rect.top() + rect.size().height() - 2.0,
+            (rect_w - 4.0).clamp(min=1.0, max=100000.0),
+            2.0,
+          ),
+          theme.accent,
+        )
       }
+      let label_w = if show_close { rect_w - 24.0 } else { rect_w - 10.0 }
       e.text(
-        desktop_rect(px + 12.0, wy + 2.0, WORKSPACE_W - 24.0, 16.0),
-        (if is_dir { "▸ " } else { "· " }) + f,
-        12.0,
-        if is_dir { theme.header } else if hovered { theme.accent } else { theme.fg },
+        desktop_rect(
+          rect.left() + 5.0,
+          rect.top() + 5.0,
+          label_w.clamp(min=1.0, max=100000.0),
+          16.0,
+        ),
+        label,
+        10.5,
+        if active {
+          theme.header
+        } else if hovered {
+          theme.accent
+        } else {
+          theme.fg
+        },
       )
-      workspace_file_rects.push((f, r))
-      wy += 20.0
+      if show_close {
+        let close_hover = pt_in(close_r, hp0)
+        if close_hover {
+          e.quad(close_r, theme.border)
+        }
+        e.text(
+          desktop_rect(close_r.left() + 3.0, close_r.top() + 3.0, 12.0, 14.0),
+          "✕",
+          9.5,
+          if close_hover {
+            theme.danger
+          } else {
+            theme.dim
+          },
+        )
+        workspace_tab_close_rects.push((key, close_r))
+      }
+      workspace_tab_rects.push((key, rect))
     }
-    if ctx.workspace_files.val.length() == 0 && parent == "" {
+    // ---- 内容区 ----
+    if active_tab == "browser" {
+      let b = ctx.browser.val
+      let nav_y = content_top + 6.0
+      let btn_h = 24.0
+      let back_r = desktop_rect(px + 8.0, nav_y, 22.0, btn_h)
+      let fwd_r = desktop_rect(px + 32.0, nav_y, 22.0, btn_h)
+      let reload_r = desktop_rect(px + 56.0, nav_y, 22.0, btn_h)
+      let url_r = desktop_rect(
+        px + 82.0,
+        nav_y,
+        (ws_w - 82.0 - 8.0).clamp(min=1.0, max=100000.0),
+        btn_h,
+      )
+      browser_back_rect = back_r
+      browser_forward_rect = fwd_r
+      browser_reload_rect = reload_r
+      browser_url_rect = url_r
+      let can_back = desktop_browser_can_back(b)
+      let hover_back = can_back && pt_in(back_r, hp0)
+      e.quad(back_r, if hover_back { theme.border } else { theme.msg_user_bg })
       e.text(
-        desktop_rect(px + 12.0, wy, WORKSPACE_W - 24.0, 16.0),
-        "（空）",
+        desktop_rect(back_r.left() + 6.0, back_r.top() + 4.0, 16.0, 16.0),
+        "←",
         12.0,
+        if !can_back { theme.dim } else if hover_back { theme.header } else { theme.fg },
+      )
+      let can_fwd = desktop_browser_can_forward(b)
+      let hover_fwd = can_fwd && pt_in(fwd_r, hp0)
+      e.quad(fwd_r, if hover_fwd { theme.border } else { theme.msg_user_bg })
+      e.text(
+        desktop_rect(fwd_r.left() + 6.0, fwd_r.top() + 4.0, 16.0, 16.0),
+        "→",
+        12.0,
+        if !can_fwd { theme.dim } else if hover_fwd { theme.header } else { theme.fg },
+      )
+      let hover_reload = pt_in(reload_r, hp0)
+      e.quad(reload_r, if hover_reload { theme.border } else { theme.msg_user_bg })
+      e.text(
+        desktop_rect(reload_r.left() + 5.0, reload_r.top() + 4.0, 16.0, 16.0),
+        "↻",
+        12.0,
+        if hover_reload { theme.header } else { theme.fg },
+      )
+      e.input_field(
+        url_r,
+        b.url_input,
+        b.url_input,
+        b.caret,
+        b.anchor,
+        b.focused,
+        "输入 HTTP(S) 地址",
+        11.0,
+      )
+      let body_top = nav_y + btn_h + 8.0
+      let body_bottom = panel_bottom - 4.0
+      let body_h = (body_bottom - body_top).clamp(min=0.0, max=100000.0)
+      let body_r = desktop_rect(px + 8.0, body_top, ws_w - 16.0, body_h)
+      browser_body_rect = body_r
+      let row_x = px + 12.0
+      let row_w = desktop_workspace_content_width(ws_w)
+      let row_h = LINE_HEIGHT
+      if b.loading {
+        e.text(
+          desktop_rect(row_x, body_top + 4.0, row_w, 18.0),
+          "正在加载…",
+          11.0,
+          theme.dim,
+        )
+        if b.current_url != "" {
+          let mut ly = body_top + 24.0
+          for l in desktop_wrap_width(b.current_url, row_w, 10.5) {
+            if ly + row_h > body_bottom {
+              break
+            }
+            e.text(desktop_rect(row_x, ly, row_w, row_h), l, 10.5, theme.dim)
+            ly += row_h
+          }
+        }
+      } else if b.error != "" {
+        let mut ey = body_top + 4.0
+        for l in desktop_wrap_width("加载失败：" + b.error, row_w, 11.0) {
+          if ey + row_h > body_bottom {
+            break
+          }
+          e.text(desktop_rect(row_x, ey, row_w, row_h), l, 11.0, theme.danger)
+          ey += row_h
+        }
+      } else if !b.has_page {
+        e.text(
+          desktop_rect(row_x, body_top + 8.0, row_w, 18.0),
+          "输入 HTTP(S) 地址开始浏览",
+          11.0,
+          theme.dim,
+        )
+      } else {
+        let mut rows_top = body_top + 2.0
+        let head = if b.title != "" { b.title } else { b.current_url }
+        if head != "" {
+          e.quad(
+            desktop_rect(px + 8.0, body_top, ws_w - 16.0, row_h),
+            theme.msg_ai_bg,
+          )
+          e.text(desktop_rect(row_x, body_top, row_w, row_h), head, 11.0, theme.header)
+          rows_top = body_top + row_h + 2.0
+        }
+        let rows = b.rows
+        let max_scroll = (rows.length() - 1).clamp(min=0, max=100000)
+        let start = b.scroll.clamp(min=0, max=max_scroll)
+        let mut idx = start
+        let mut ry = rows_top
+        while idx < rows.length() && ry + row_h <= body_bottom + 0.5 {
+          e.text(desktop_rect(row_x, ry, row_w, row_h), rows[idx], 11.0, theme.fg)
+          ry += row_h
+          idx += 1
+        }
+      }
+    } else if active_tab.has_prefix("file:") {
+      let file_path = @mooncoder.js_substr(active_tab, 5, active_tab.length() - 5)
+      let tabs = ctx.workspace_preview_tabs.val
+      let mut found_idx = -1
+      for i, t in tabs {
+        if found_idx < 0 && desktop_same_path(t.path, file_path) {
+          found_idx = i
+        }
+      }
+      if found_idx >= 0 {
+        let tab = tabs[found_idx]
+        let head_y = content_top + 6.0
+        e.text(
+          desktop_rect(px + 12.0, head_y, ws_w - 24.0, 18.0),
+          tab.path,
+          10.0,
+          theme.dim,
+        )
+        let body_top = head_y + 20.0
+        let body_bottom = panel_bottom - 4.0
+        let body_h = (body_bottom - body_top).clamp(min=0.0, max=100000.0)
+        let body_r = desktop_rect(px + 8.0, body_top, ws_w - 16.0, body_h)
+        preview_body_rect = body_r
+        let row_x = px + 12.0
+        let row_w = desktop_workspace_content_width(ws_w)
+        let row_h = LINE_HEIGHT
+        let rows = tab.rows
+        let max_scroll = (rows.length() - 1).clamp(min=0, max=100000)
+        let start = tab.scroll.clamp(min=0, max=max_scroll)
+        let mut idx = start
+        let mut ry = body_top
+        let txt_col = if tab.error != "" { theme.danger } else { theme.fg }
+        while idx < rows.length() && ry + row_h <= body_bottom + 0.5 {
+          e.text(desktop_rect(row_x, ry, row_w, row_h), rows[idx], 11.0, txt_col)
+          ry += row_h
+          idx += 1
+        }
+      } else {
+        e.text(
+          desktop_rect(px + 12.0, content_top + 12.0, ws_w - 24.0, 18.0),
+          "（文件标签已失效）",
+          11.0,
+          theme.dim,
+        )
+      }
+    } else {
+      // ---- 文件列表标签（保留原有 选择… / ↻ 控件与浏览行为）----
+      workspace_pick_rect = desktop_rect(px + ws_w - 96.0, content_top + 6.0, 54.0, 24.0)
+      e.quad(
+        workspace_pick_rect,
+        if pt_in(workspace_pick_rect, hp0) { theme.border } else { theme.msg_user_bg },
+      )
+      e.text(
+        desktop_rect(px + ws_w - 84.0, content_top + 9.0, 44.0, 18.0),
+        "选择…",
+        10.5,
+        if pt_in(workspace_pick_rect, hp0) { theme.header } else { theme.fg },
+      )
+      workspace_refresh_rect = desktop_rect(px + ws_w - 38.0, content_top + 6.0, 28.0, 24.0)
+      e.quad(
+        workspace_refresh_rect,
+        if pt_in(workspace_refresh_rect, hp0) { theme.border } else { theme.msg_user_bg },
+      )
+      e.text(
+        desktop_rect(px + ws_w - 31.0, content_top + 9.0, 20.0, 18.0),
+        "↻",
+        SMALL_SIZE,
+        if pt_in(workspace_refresh_rect, hp0) { theme.header } else { theme.fg },
+      )
+      e.text(
+        desktop_rect(px + 12.0, content_top + 31.0, ws_w - 24.0, 16.0),
+        browse,
+        11.0,
         theme.dim,
       )
+      e.text(
+        desktop_rect(px + 12.0, content_top + 50.0, ws_w - 24.0, 14.0),
+        "浏览不会改变代理工作目录 · Ctrl 点击插入路径",
+        10.0,
+        theme.dim,
+      )
+      let mut wy = content_top + 70.0
+      // 浏览路径偏离代理工作区时，提供一键回到根目录。
+      if browse != ctx.workspace_path.val {
+        let r = desktop_rect(px + 8.0, wy, ws_w - 16.0, 19.0)
+        let hovered = pt_in(r, hp0)
+        if hovered {
+          e.quad(r, theme.msg_user_bg)
+        }
+        e.text(
+          desktop_rect(px + 12.0, wy + 2.0, ws_w - 24.0, 16.0),
+          "⌂  工作区根目录",
+          12.0,
+          if hovered { theme.accent } else { theme.dim },
+        )
+        workspace_root_rect = r
+        wy += 20.0
+      }
+      // 上级目录（盘符根 / 相对路径不显示）
+      let parent = desktop_parent_dir(browse)
+      if parent != "" {
+        let r = desktop_rect(px + 8.0, wy, ws_w - 16.0, 19.0)
+        let hovered = pt_in(r, hp0)
+        if hovered {
+          e.quad(r, theme.msg_user_bg)
+        }
+        e.text(
+          desktop_rect(px + 12.0, wy + 2.0, ws_w - 24.0, 16.0),
+          "↰  上级目录",
+          12.0,
+          if hovered { theme.accent } else { theme.dim },
+        )
+        workspace_back_rect = r
+        wy += 20.0
+      }
+      for f in ctx.workspace_files.val {
+        if wy + 20.0 > panel_bottom - 2.0 {
+          break
+        }
+        let full = desktop_join_path(browse, f)
+        let is_dir = @mooncoder.js_is_dir(full)
+        let r = desktop_rect(px + 8.0, wy, ws_w - 16.0, 19.0)
+        let hovered = pt_in(r, hp0)
+        if hovered {
+          e.quad(r, theme.msg_user_bg)
+        }
+        e.text(
+          desktop_rect(px + 12.0, wy + 2.0, ws_w - 24.0, 16.0),
+          (if is_dir { "▸ " } else { "· " }) + f,
+          12.0,
+          if is_dir { theme.header } else if hovered { theme.accent } else { theme.fg },
+        )
+        workspace_file_rects.push((f, r))
+        wy += 20.0
+      }
+      if ctx.workspace_files.val.length() == 0 && parent == "" {
+        e.text(
+          desktop_rect(px + 12.0, wy, ws_w - 24.0, 16.0),
+          "（空）",
+          12.0,
+          theme.dim,
+        )
+      }
     }
     let lw = ctx.layout.val
     ctx.layout.val = {
@@ -2128,7 +2517,51 @@ fn emit_workspace(e : EmitCtx) -> Unit {
       workspace_back_rect,
       workspace_root_rect,
       workspace_file_rects,
+      workspace_panel_rect: ws_panel_rect,
+      workspace_resize_rect: resize_r,
+      workspace_content_rect: ws_content_rect,
+      workspace_tab_rects,
+      workspace_tab_close_rects,
+      browser_url_rect,
+      browser_back_rect,
+      browser_forward_rect,
+      browser_reload_rect,
+      browser_body_rect,
+      preview_body_rect,
     }
+  }
+  // ---- 内嵌 WebView2：同步覆盖区域 / 可见性 / 背景色 ----
+  // 只有「工作区打开 + 浏览器标签 + 已开始导航 + 没有模态/菜单遮挡」时才显示；
+  // 面板关闭、切到其它标签、空状态、弹窗打开时立刻隐藏。坐标换算为物理像素。
+  let b_wv = ctx.browser.val
+  if b_wv.webview {
+    let modal_block = ctx.pending_confirm.val is Some(_) ||
+      ctx.delete_gen_pending.val >= 0 ||
+      ctx.settings_open.val ||
+      ctx.help_open.val ||
+      ctx.tasks_open.val ||
+      ctx.exit_confirm_open.val ||
+      ctx.dropdown_open.val ||
+      ctx.panel_open.val != 0 ||
+      ctx.more_menu_open.val
+    let body_w = browser_body_rect.size().width()
+    let body_h = browser_body_rect.size().height()
+    let show_wv = ctx.workspace_open.val &&
+      ctx.workspace_tab.val == "browser" &&
+      b_wv.wv_state != 3 &&
+      (b_wv.has_page || b_wv.loading) &&
+      !modal_block &&
+      body_w >= 2.0 &&
+      body_h >= 2.0
+    let sc = state.scale
+    let px_x = (browser_body_rect.left() * sc).to_int()
+    let px_y = (browser_body_rect.top() * sc).to_int()
+    let px_w = if show_wv { (body_w * sc).to_int() } else { 0 }
+    let px_h = if show_wv { (body_h * sc).to_int() } else { 0 }
+    let bg = (theme.panel.red().to_int() << 16) |
+      (theme.panel.green().to_int() << 8) |
+      theme.panel.blue().to_int()
+    desktop_webview_sync(px_x, px_y, px_w, px_h, show_wv, bg)
   }
 }
 

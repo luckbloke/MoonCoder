@@ -20,6 +20,10 @@ priv struct Theme {
   danger : @primitives.Color // 危险/警示色（确认对话框 / 拒绝按钮）
   panel : @primitives.Color // 面板底色（比 bg 亮一档，用于卡片/侧栏）
   selection : @primitives.Color // 输入框选区高亮（VSCode 风格：深色 #264F78 / 浅色 #B3D4FC 系）
+  diff_add_fg : @primitives.Color // diff 新增行文字
+  diff_add_bg : @primitives.Color // diff 新增行底色
+  diff_del_fg : @primitives.Color // diff 删除行文字
+  diff_del_bg : @primitives.Color // diff 删除行底色
 }
 
 ///|
@@ -49,6 +53,10 @@ fn desktop_themes() -> Array[Theme] {
       danger: desktop_c(196, 43, 28),
       panel: desktop_c(243, 243, 243),
       selection: desktop_c(204, 228, 247),
+      diff_add_fg: desktop_c(22, 120, 50),
+      diff_add_bg: desktop_c(232, 247, 236),
+      diff_del_fg: desktop_c(190, 45, 40),
+      diff_del_bg: desktop_c(253, 235, 234),
     },
     Theme::{
       name: "midnight",
@@ -67,6 +75,10 @@ fn desktop_themes() -> Array[Theme] {
       danger: desktop_c(229, 83, 75),
       panel: desktop_c(16, 16, 20),
       selection: desktop_c(38, 79, 120),
+      diff_add_fg: desktop_c(110, 230, 140),
+      diff_add_bg: desktop_c(14, 36, 22),
+      diff_del_fg: desktop_c(255, 120, 110),
+      diff_del_bg: desktop_c(44, 18, 20),
     },
     Theme::{
       name: "solarized",
@@ -85,6 +97,10 @@ fn desktop_themes() -> Array[Theme] {
       danger: desktop_c(220, 80, 70),
       panel: desktop_c(8, 58, 72),
       selection: desktop_c(38, 79, 120),
+      diff_add_fg: desktop_c(133, 220, 150),
+      diff_add_bg: desktop_c(12, 70, 60),
+      diff_del_fg: desktop_c(230, 110, 100),
+      diff_del_bg: desktop_c(70, 30, 30),
     },
     Theme::{
       // 与 default 同一套 Win10 Fluent 浅色，区别仅在于输入框用浅灰底。
@@ -104,6 +120,10 @@ fn desktop_themes() -> Array[Theme] {
       danger: desktop_c(196, 43, 28),
       panel: desktop_c(243, 243, 243),
       selection: desktop_c(204, 228, 247),
+      diff_add_fg: desktop_c(22, 120, 50),
+      diff_add_bg: desktop_c(232, 247, 236),
+      diff_del_fg: desktop_c(190, 45, 40),
+      diff_del_bg: desktop_c(253, 235, 234),
     },
     Theme::{
       name: "forest",
@@ -122,6 +142,10 @@ fn desktop_themes() -> Array[Theme] {
       danger: desktop_c(210, 90, 80),
       panel: desktop_c(26, 42, 32),
       selection: desktop_c(46, 89, 132),
+      diff_add_fg: desktop_c(150, 240, 170),
+      diff_add_bg: desktop_c(26, 60, 38),
+      diff_del_fg: desktop_c(240, 130, 120),
+      diff_del_bg: desktop_c(55, 30, 30),
     },
     Theme::{
       name: "aurora",
@@ -140,6 +164,10 @@ fn desktop_themes() -> Array[Theme] {
       danger: desktop_c(244, 114, 114),
       panel: desktop_c(21, 24, 40),
       selection: desktop_c(38, 79, 120),
+      diff_add_fg: desktop_c(110, 231, 183),
+      diff_add_bg: desktop_c(16, 48, 42),
+      diff_del_fg: desktop_c(244, 114, 114),
+      diff_del_bg: desktop_c(52, 24, 34),
     },
     Theme::{
       name: "graphite",
@@ -158,6 +186,10 @@ fn desktop_themes() -> Array[Theme] {
       danger: desktop_c(220, 100, 94),
       panel: desktop_c(34, 35, 38),
       selection: desktop_c(60, 80, 120),
+      diff_add_fg: desktop_c(160, 220, 170),
+      diff_add_bg: desktop_c(30, 44, 35),
+      diff_del_fg: desktop_c(230, 130, 125),
+      diff_del_bg: desktop_c(48, 30, 31),
     },
   ]
 }

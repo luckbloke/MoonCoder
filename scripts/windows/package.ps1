@@ -206,8 +206,14 @@ for ($try = 1; $try -le 6; $try++) {
 }
 if (-not $desktopFinalized) { throw '桌面端收尾失败' }
 
+Write-Host '==> 复制 WebView2 Loader（内嵌浏览器运行时，必须与 exe 同目录）'
+$wvLoaderSrc = Join-Path $proj 'cmd\desktop_ui\webview2\WebView2Loader.dll'
+if (-not (Test-Path $wvLoaderSrc)) { throw "缺少 WebView2Loader.dll：$wvLoaderSrc" }
+$wvLoaderDist = Join-Path $dist 'WebView2Loader.dll'
+Copy-Item $wvLoaderSrc $wvLoaderDist -Force
+
 Write-Host '==> 产物'
-Get-ChildItem $desktopDist, $cliDist | ForEach-Object {
+Get-ChildItem $desktopDist, $cliDist, $wvLoaderDist | ForEach-Object {
   Write-Host ("  {0,-24} {1,10:N0} B   {2}" -f $_.Name, $_.Length, $_.LastWriteTime)
 }
 

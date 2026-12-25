@@ -116,7 +116,7 @@ fn desktop_scene_layout(ctx : DesktopCtx) -> SceneLayout {
   let sidebar_open = ctx.sidebar_open.val
   let workspace_open = ctx.workspace_open.val
   let sidebar_w = if sidebar_open { SIDEBAR_W } else { 0.0 }
-  let workspace_w = if workspace_open { WORKSPACE_W } else { 0.0 }
+  let workspace_w = desktop_workspace_layout_width(ctx)
   let input_w = desktop_layout_input_width(state.width, sidebar_w, workspace_w)
   let input_height = desktop_input_height(state, input_w)
   let queue_h = desktop_queue_height(desktop_queue_active(ctx).length())
@@ -128,6 +128,7 @@ fn desktop_scene_layout(ctx : DesktopCtx) -> SceneLayout {
     state.notice != "",
     input_height,
     queue_h=queue_h,
+    workspace_w=workspace_w,
   )
   let total_lines = desktop_total_lines(ctx, state, base.text_w)
   desktop_layout_with_lines(base, total_lines, state.scroll)
@@ -168,6 +169,8 @@ fn desktop_scene_emit(
       sidebar_del_rects: [],
       reasoning_headers: [],
       tool_headers: [],
+      tool_entry_headers: [],
+      diff_headers: [],
       att_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       inp_ws_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       inp_model_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
@@ -209,6 +212,17 @@ fn desktop_scene_emit(
       workspace_back_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       workspace_root_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       workspace_file_rects: [],
+      workspace_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      workspace_resize_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      workspace_content_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      workspace_tab_rects: [],
+      workspace_tab_close_rects: [],
+      browser_url_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      browser_back_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      browser_forward_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      browser_reload_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      browser_body_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+      preview_body_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       queue_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
       queue_remove_rects: [],
       queue_edit_rects: [],
@@ -584,6 +598,32 @@ fn desktop_present_if_dirty(ctx : DesktopCtx) -> Unit {
                 ctx.ime_logged.val = true
                 @mooncoder.log_debug("sidebar ime_set_caret 返回 \{rc}")
               }
+            }
+          }
+        } else if desktop_browser_editing(ctx) {
+          // 工作区浏览器地址栏：IME 候选窗必须跟随地址栏光标，而不是停留在
+          // 上次聚焦的会话输入框位置。
+          let br = ctx.layout.val.browser_url_rect
+          if br.size().width() > 0.0 {
+            let b = ctx.browser.val
+            let bcaret = desktop_clamp_index(b.url_input, b.caret)
+            let cx = (br.left() + 10.0 +
+              desktop_measured_prefix_width(b.url_input, bcaret, 11.0)).clamp(
+              min=br.left() + 10.0,
+              max=br.right() - 4.0,
+            )
+            let cy = br.top() + 4.0
+            ignore(
+              ctx.host.set_text_composition_caret(
+                ctx.window,
+                desktop_rect(cx, cy, 1.0, 18.0),
+              ),
+            )
+            let hwnd = g_desktop_hwnd.val
+            if hwnd != 0L {
+              let px = (cx * ctx.state.val.scale).to_int()
+              let py = ((cy + 18.0) * ctx.state.val.scale).to_int()
+              ignore(desktop_ime_set_caret(hwnd, px, py))
             }
           }
         } else if ctx.state.val.input_focused {

@@ -4,7 +4,7 @@
 fn desktop_clamp_scroll(ctx : DesktopCtx) -> Unit {
   let state = ctx.state.val
   let side = if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }
-  let wsp = if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }
+  let wsp = desktop_workspace_layout_width(ctx)
   let text_w = desktop_layout_text_width(state.width, side, wsp)
   let total = desktop_total_lines(ctx, state, text_w)
   let input_w = desktop_input_box_width(state, side, wsp)
@@ -156,6 +156,23 @@ fn desktop_handle_pointer(
     ctx.settings_open.val
   // scrollbar dragging: movement while the button is held inside a drag
   if kind == 7 {
+    // 工作区左边界拖动调宽：工作区宽度 = 窗口右边缘 - 指针 x，再按上下限收敛。
+    if ctx.workspace_resize_drag.val {
+      let next_w = desktop_workspace_width_resolve(
+        state.width,
+        ctx.sidebar_open.val,
+        state.width - position.x(),
+      )
+      if next_w != ctx.workspace_w.val {
+        ctx.workspace_w.val = next_w
+        desktop_workspace_rewrap_active(ctx)
+        desktop_clamp_scroll(ctx)
+        ctx.dirty.val = true
+      }
+      ctx.cursor_kind.val = -1
+      desktop_update_cursor(ctx)
+      return
+    }
     // 输入框滚动条拖拽：指针移动时按 grab 偏移换算视口首行
     if ctx.input_scroll_grab.val is Some(grab) {
       let total = desktop_input_row_count(ctx)
@@ -268,6 +285,17 @@ fn desktop_handle_pointer(
     }
   }
   if kind == 8 && pressed {
+    // 点击 gpui 界面（标签栏 / 聊天区 / 输入框等）时把键盘焦点从内嵌 WebView2
+    // 子窗口收回主窗口，否则输入事件仍会落到网页里。
+    desktop_webview_focus_parent()
+    // 点击浏览器地址栏之外的任何位置都让地址栏失焦（命中地址栏时下方会重新聚焦）。
+    if ctx.browser.val.focused &&
+      !(ctx.workspace_open.val &&
+        ctx.workspace_tab.val == "browser" &&
+        pt_in(l.browser_url_rect, position)) {
+      ctx.browser.val.focused = false
+      ctx.dirty.val = true
+    }
     // -1. dangerous-operation confirm overlay swallows all clicks
     if ctx.pending_confirm.val is Some(req) {
       if pt_in(l.confirm_allow_rect, position) {
@@ -376,6 +404,14 @@ fn desktop_handle_pointer(
         ctx.dirty.val = true
       }
       // 点击面板外不关闭（模态）
+      desktop_update_cursor(ctx)
+      return
+    }
+    // 工作区左边界：按下开始左右拖动调节宽度
+    if ctx.workspace_open.val && pt_in(l.workspace_resize_rect, position) {
+      ctx.workspace_resize_drag.val = true
+      ctx.cursor_kind.val = -1
+      ctx.dirty.val = true
       desktop_update_cursor(ctx)
       return
     }
@@ -511,6 +547,7 @@ fn desktop_handle_pointer(
     // 3. toolbar buttons: 新建会话 / 会话 ▾ / 工作区
     if pt_in(l.tb_sessions_rect, position) {
       ctx.sidebar_open.val = !ctx.sidebar_open.val
+      desktop_workspace_rewrap_active(ctx)
       ctx.dirty.val = true
       desktop_update_cursor(ctx)
       return
@@ -520,7 +557,10 @@ fn desktop_handle_pointer(
       ctx.workspace_open.val = opening
       if opening {
         desktop_refresh_workspace(ctx)
+      } else {
+        ctx.browser.val.focused = false
       }
+      desktop_workspace_rewrap_active(ctx)
       ctx.dirty.val = true
       desktop_update_cursor(ctx)
       return
@@ -669,6 +709,57 @@ fn desktop_handle_pointer(
       desktop_update_cursor(ctx)
       return
     }
+    if ctx.workspace_open.val {
+      // 顶部标签页：浏览器 / 已打开的文件预览 / 文件列表
+      // 先判预览标签的 ✕ 关闭按钮（命中区在标签矩形内部，需优先于标签切换）。
+      let mut close_consumed = false
+      for _, (key, r) in l.workspace_tab_close_rects {
+        if !close_consumed && pt_in(r, position) {
+          desktop_workspace_close_tab(ctx, key)
+          close_consumed = true
+        }
+      }
+      if close_consumed {
+        desktop_update_cursor(ctx)
+        return
+      }
+      let mut tab_consumed = false
+      for _, (key, r) in l.workspace_tab_rects {
+        if !tab_consumed && pt_in(r, position) {
+          desktop_workspace_select_tab(ctx, key)
+          tab_consumed = true
+        }
+      }
+      if tab_consumed {
+        desktop_update_cursor(ctx)
+        return
+      }
+      if ctx.workspace_tab.val == "browser" {
+        if pt_in(l.browser_back_rect, position) {
+          desktop_browser_back(ctx)
+          ctx.dirty.val = true
+          desktop_update_cursor(ctx)
+          return
+        }
+        if pt_in(l.browser_forward_rect, position) {
+          desktop_browser_forward(ctx)
+          ctx.dirty.val = true
+          desktop_update_cursor(ctx)
+          return
+        }
+        if pt_in(l.browser_reload_rect, position) {
+          desktop_browser_reload(ctx)
+          ctx.dirty.val = true
+          desktop_update_cursor(ctx)
+          return
+        }
+        if pt_in(l.browser_url_rect, position) {
+          desktop_browser_focus_at(ctx, position)
+          desktop_update_cursor(ctx)
+          return
+        }
+      }
+    }
     if ctx.workspace_open.val && pt_in(l.workspace_pick_rect, position) {
       desktop_pick_workspace(ctx)
       desktop_update_cursor(ctx)
@@ -715,8 +806,8 @@ fn desktop_handle_pointer(
             // 文件夹：只改变面板浏览路径，不改变代理工作目录
             desktop_browse_workspace(ctx, full)
           } else {
-            // 文件：用系统默认程序打开查看（关联失败回退记事本）
-            @mooncoder.js_shell_open(full)
+            // 文件：在右侧面板内打开预览标签页
+            desktop_open_preview(ctx, full)
           }
           desktop_repaint(ctx)
           desktop_update_cursor(ctx)
@@ -809,6 +900,19 @@ fn desktop_handle_pointer(
       }
     }
     let mut fold_consumed = false
+    // 单条工具执行结果折叠头（在整组工具区内部，必须先于整组头判断）
+    for _, (mi, ei, r) in l.tool_entry_headers {
+      if !fold_consumed && pt_in(r, position) {
+        let msgs = ctx.state.val.msgs
+        if mi >= 0 && mi < msgs.length() {
+          let m = msgs[mi]
+          let cur = desktop_tool_entry_expanded(m, ei)
+          m.tool_open.set(ei, !cur)
+          ctx.dirty.val = true
+        }
+        fold_consumed = true
+      }
+    }
     for _, (mi, r) in l.reasoning_headers {
       if !fold_consumed && pt_in(r, position) {
         let m = ctx.state.val.msgs[mi]
@@ -822,6 +926,25 @@ fn desktop_handle_pointer(
         let m = ctx.state.val.msgs[mi]
         m.show_tools = !m.show_tools
         ctx.dirty.val = true
+        fold_consumed = true
+      }
+    }
+    for _, (mi, di, r) in l.diff_headers {
+      if !fold_consumed && pt_in(r, position) {
+        let msgs = ctx.state.val.msgs
+        if mi >= 0 && mi < msgs.length() && di >= 0 && di < msgs[mi].diffs.length() {
+          let d = msgs[mi].diffs[di]
+          msgs[mi].diffs[di] = FileDiff::{
+            path: d.path,
+            abs_path: d.abs_path,
+            tool: d.tool,
+            additions: d.additions,
+            deletions: d.deletions,
+            expanded: !d.expanded,
+            lines: d.lines,
+          }
+          ctx.dirty.val = true
+        }
         fold_consumed = true
       }
     }
@@ -993,6 +1116,11 @@ fn desktop_handle_pointer(
     ctx.dirty.val = true
   }
   if kind == 9 {
+    if ctx.workspace_resize_drag.val {
+      ctx.workspace_resize_drag.val = false
+      ctx.cursor_kind.val = -1
+      ctx.dirty.val = true
+    }
     if ctx.sidebar_scroll_drag.val is Some(_) {
       ctx.sidebar_scroll_drag.val = None
       ctx.dirty.val = true
@@ -1040,6 +1168,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
               "resize: 事件 \{width}x\{height} → 视口 \{vw}x\{vh}",
             )
             ctx.state.val = { ..ctx.state.val, width: vw, height: vh }
+            // 窗口宽度变化会改变工作区可用宽度上限：按新宽度重排当前预览/浏览器正文。
+            desktop_workspace_rewrap_active(ctx)
             // B: 拖动边框时 WM_SIZE 风暴 — 记录时间戳，present_if_dirty 节流
             ctx.resize_pending.val = true
             ctx.last_resize_ms.val = @mooncoder.js_now_ms()
@@ -1057,6 +1187,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             desktop_tasks_field_append(ctx, text)
           } else if ctx.settings_open.val {
             desktop_settings_append(ctx, text)
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_append(ctx, text)
           } else if ctx.panel_open.val == 2 && text != "\r" {
             ctx.model_query.val = ctx.model_query.val + text
             ctx.dirty.val = true
@@ -1083,6 +1215,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             desktop_tasks_field_backspace(ctx)
           } else if ctx.settings_open.val {
             desktop_settings_backspace(ctx)
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_backspace(ctx)
           } else if ctx.panel_open.val == 2 {
             ctx.model_query.val = desktop_drop_last(ctx.model_query.val)
             ctx.dirty.val = true
@@ -1103,6 +1237,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             desktop_tasks_field_delete(ctx)
           } else if ctx.settings_open.val {
             desktop_settings_delete(ctx)
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_delete(ctx)
           } else if ctx.panel_open.val == 2 {
             ignore(ctx.model_query.val)
           } else if !ctx.state.val.sidebar_search_focus {
@@ -1115,6 +1251,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             desktop_tasks_field_move(ctx, -1, modifiers.shift())
           } else if ctx.settings_open.val {
             desktop_settings_move(ctx, -1, modifiers.shift())
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_move(ctx, -1, modifiers.shift())
           } else if !ctx.state.val.sidebar_search_focus {
             desktop_input_move(ctx, -1, modifiers.shift())
           }
@@ -1125,6 +1263,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             desktop_tasks_field_move(ctx, 1, modifiers.shift())
           } else if ctx.settings_open.val {
             desktop_settings_move(ctx, 1, modifiers.shift())
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_move(ctx, 1, modifiers.shift())
           } else if !ctx.state.val.sidebar_search_focus {
             desktop_input_move(ctx, 1, modifiers.shift())
           }
@@ -1133,6 +1273,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
         ) =>
           if ctx.settings_open.val {
             ignore(modifiers)
+          } else if desktop_browser_editing(ctx) {
+            ignore(modifiers)
           } else if !ctx.state.val.sidebar_search_focus {
             desktop_input_move_vertical(ctx, -1, modifiers.shift())
           }
@@ -1140,6 +1282,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
           @primitives.KeyPressed(key=@primitives.ArrowDown, modifiers~, ..),
         ) =>
           if ctx.settings_open.val {
+            ignore(modifiers)
+          } else if desktop_browser_editing(ctx) {
             ignore(modifiers)
           } else if !ctx.state.val.sidebar_search_focus {
             desktop_input_move_vertical(ctx, 1, modifiers.shift())
@@ -1151,6 +1295,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             desktop_tasks_field_home_end(ctx, false, modifiers.shift())
           } else if ctx.settings_open.val {
             desktop_settings_home_end(ctx, false, modifiers.shift())
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_home_end(ctx, false, modifiers.shift())
           } else if !ctx.state.val.sidebar_search_focus {
             desktop_input_home_end(ctx, false, modifiers.shift())
           }
@@ -1161,6 +1307,8 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             desktop_tasks_field_home_end(ctx, true, modifiers.shift())
           } else if ctx.settings_open.val {
             desktop_settings_home_end(ctx, true, modifiers.shift())
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_home_end(ctx, true, modifiers.shift())
           } else if !ctx.state.val.sidebar_search_focus {
             desktop_input_home_end(ctx, true, modifiers.shift())
           }
@@ -1192,6 +1340,35 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             }
           } else if ctx.settings_open.val {
             ignore(desktop_settings_wheel(ctx, notches))
+          } else if ctx.workspace_open.val &&
+            pt_in(ctx.layout.val.workspace_panel_rect, position) &&
+            pt_in(ctx.layout.val.workspace_content_rect, position) {
+            // 工作区内容区（浏览器正文 / 文件预览）滚动：前推滚轮 = 向上回看。
+            let active = ctx.workspace_tab.val
+            if active == "browser" {
+              let b = ctx.browser.val
+              let max_s = (b.rows.length() - 1).clamp(min=0, max=100000)
+              let next = (b.scroll - notches * 3).clamp(min=0, max=max_s)
+              if next != b.scroll {
+                ctx.browser.val.scroll = next
+                ctx.dirty.val = true
+              }
+            } else if active.has_prefix("file:") {
+              let path = @mooncoder.js_substr(active, 5, active.length() - 5)
+              let tabs = ctx.workspace_preview_tabs.val
+              for i, t in tabs {
+                if desktop_same_path(t.path, path) {
+                  let tab = tabs[i]
+                  let max_s = (tab.rows.length() - 1).clamp(min=0, max=100000)
+                  let next = (tab.scroll - notches * 3).clamp(min=0, max=max_s)
+                  if next != tab.scroll {
+                    tab.scroll = next
+                    tabs[i] = tab
+                    ctx.dirty.val = true
+                  }
+                }
+              }
+            }
           } else if ctx.sidebar_open.val &&
             pt_in(ctx.layout.val.sidebar_list_rect, position) {
             // 侧栏会话列表滚动：前推滚轮 = 往上看更早的会话（偏移减小），
@@ -1207,7 +1384,7 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             }
           } else if position.y() > ctx.state.val.height - STATUS_H - desktop_input_height_of(ctx) - 8.0 &&
             position.x() >= MARGIN + (if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }) &&
-            position.x() < ctx.state.val.width - MARGIN - (if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }) {
+            position.x() < ctx.state.val.width - MARGIN - desktop_workspace_layout_width(ctx) {
             // 输入视口滚动（悬停优先）：指针在输入框容器内即滚动输入文本视口，
             // 无论是否聚焦（Bug：旧条件要求聚焦，悬停未聚焦时滚轮无效）。
             // 前推 = 看更早的行；无溢出内容时此分支为空操作（不抢 transcript）。
@@ -1286,6 +1463,16 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             } else if modifiers.control() && c == "s" {
               desktop_close_settings(ctx, true)
             }
+          } else if desktop_browser_editing(ctx) {
+            if modifiers.control() && c == "v" {
+              desktop_browser_paste(ctx)
+            } else if modifiers.control() && c == "c" {
+              desktop_browser_copy(ctx)
+            } else if modifiers.control() && c == "x" {
+              desktop_browser_cut(ctx)
+            } else if modifiers.control() && c == "a" {
+              desktop_browser_select_all(ctx)
+            }
           } else if modifiers.control() && c == "v" {
             desktop_paste_clipboard(ctx)
           } else if modifiers.control() && c == "c" {
@@ -1350,6 +1537,9 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             } else {
               desktop_close_settings(ctx, true)
             }
+            ctx.dirty.val = true
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_submit(ctx)
             ctx.dirty.val = true
           } else if ctx.state.val.sidebar_search_focus && ctx.sidebar_open.val {
             ctx.state.val = { ..ctx.state.val, sidebar_search_focus: false }
@@ -1422,6 +1612,9 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             } else {
               desktop_close_settings(ctx, false)
             }
+          } else if desktop_browser_editing(ctx) {
+            desktop_browser_blur(ctx)
+            ctx.dirty.val = true
           } else if ctx.state.val.sidebar_search_focus {
             ctx.state.val = { ..ctx.state.val, sidebar_search_focus: false }
             ctx.dirty.val = true
@@ -1434,9 +1627,12 @@ fn desktop_handle_events(ctx : DesktopCtx, events : Array[@platform.Event]) -> U
             ctx.dirty.val = true
           } else if ctx.sidebar_open.val {
             ctx.sidebar_open.val = false
+            desktop_workspace_rewrap_active(ctx)
             ctx.dirty.val = true
           } else if ctx.workspace_open.val {
             ctx.workspace_open.val = false
+            ctx.browser.val.focused = false
+            desktop_workspace_rewrap_active(ctx)
             ctx.dirty.val = true
           } else {
             ctx.done.val = true

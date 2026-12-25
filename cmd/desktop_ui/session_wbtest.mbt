@@ -91,7 +91,7 @@ test "v1 文件迁移：created 兜底 + 缺省字段回落" {
   // 老文件没有 reasoning / show_reasoning：折叠区为空且收起
   assert_eq(s.msgs[0].reasoning, "")
   assert_eq(s.msgs[0].show_reasoning, false)
-  // 没有 show_tools：默认展开
+  // 没有 show_tools：默认展开（单条结果的折叠状态不走 show_tools）
   assert_eq(s.msgs[1].show_tools, true)
   assert_eq(s.msgs[1].tool_log.length(), 1)
 }

@@ -265,3 +265,88 @@ test "chips 折行：宽度足够时只有一行" {
   let (_, _, w) = rows[0]
   assert_eq(w, 170.0)
 }
+
+///|
+test "工作区宽度：默认 / 上下限 / 非法值收敛" {
+  // 常规窗口：默认宽度不变
+  assert_eq(desktop_workspace_width_resolve(1180.0, false, WORKSPACE_W), WORKSPACE_W)
+  // 低于最小值钳到 WORKSPACE_MIN_W
+  assert_eq(desktop_workspace_width_resolve(1180.0, false, 10.0), WORKSPACE_MIN_W)
+  // 拖得过宽：给会话区保留 MIN_CHAT_W
+  let max_open = 1180.0 - MARGIN * 2.0 - 14.0 - MIN_CHAT_W
+  assert_eq(desktop_workspace_width_resolve(1180.0, false, 5000.0), max_open)
+  let both = desktop_workspace_width_resolve(1180.0, true, 5000.0)
+  assert_eq(both, 1180.0 - SIDEBAR_W - MARGIN * 2.0 - 14.0 - MIN_CHAT_W)
+  // 放不下最小宽度时仍返回 WORKSPACE_MIN_W（布局自身再兜底 1px）
+  assert_eq(desktop_workspace_width_resolve(480.0, true, 300.0), WORKSPACE_MIN_W)
+  // 非法输入回落到默认宽度（但不超过上限）
+  assert_eq(desktop_workspace_width_resolve(1180.0, false, 0.0), WORKSPACE_W)
+  assert_eq(desktop_workspace_width_resolve(1180.0, false, -5.0), WORKSPACE_W)
+  let zero = 1180.0 - 1180.0
+  assert_eq(desktop_workspace_width_resolve(1180.0, false, zero / zero), WORKSPACE_W)
+}
+
+///|
+test "工作区宽度：动态宽度驱动会话区/输入区/滚动条重排" {
+  let base = desktop_layout_metrics(1180.0, 780.0, false, true, false, 76.0)
+  let wide = desktop_layout_metrics(
+    1180.0,
+    780.0,
+    false,
+    true,
+    false,
+    76.0,
+    workspace_w=420.0,
+  )
+  assert_eq(wide.workspace_w, 420.0)
+  assert_eq(wide.text_w, base.text_w - 180.0)
+  assert_eq(wide.msgs_rect.size().width(), wide.text_w)
+  assert_eq(wide.input_w, base.input_w - 180.0)
+  assert_eq(wide.box_rect.size().width(), wide.input_w)
+  assert_eq(wide.track_rect.left(), base.track_rect.left() - 180.0)
+  assert_true(wide.text_w >= MIN_CHAT_W)
+  layout_test_assert_invariants(wide)
+  // 关闭工作区时传入的宽度不生效
+  let none = desktop_layout_metrics(1180.0, 780.0, false, false, false, 76.0)
+  let closed = desktop_layout_metrics(
+    1180.0,
+    780.0,
+    false,
+    false,
+    false,
+    76.0,
+    workspace_w=420.0,
+  )
+  assert_eq(closed.workspace_w, 0.0)
+  assert_eq(closed.text_w, none.text_w)
+}
+
+///|
+test "工作区宽度：任意拖动宽度下布局不变量成立且不挤压会话区" {
+  let requests : Array[Double] = [0.0, 50.0, 180.0, 240.0, 400.0, 800.0, 5000.0]
+  for width in [480.0, 700.0, 900.0, 1180.0, 1600.0] {
+    for sidebar in [false, true] {
+      for requested in requests {
+        let ws_w = desktop_workspace_width_resolve(width, sidebar, requested)
+        assert_true(ws_w >= WORKSPACE_MIN_W)
+        let l = desktop_layout_metrics(
+          width,
+          780.0,
+          sidebar,
+          true,
+          false,
+          76.0,
+          workspace_w=ws_w,
+        )
+        assert_eq(l.workspace_w, ws_w)
+        layout_test_assert_invariants(l)
+        // 窗口足够放下最小工作区 + MIN_CHAT_W 时，会话正文宽度不低于 MIN_CHAT_W
+        let room = width - (if sidebar { SIDEBAR_W } else { 0.0 }) -
+          MARGIN * 2.0 - 14.0 - WORKSPACE_MIN_W
+        if room >= MIN_CHAT_W {
+          assert_true(l.text_w >= MIN_CHAT_W)
+        }
+      }
+    }
+  }
+}

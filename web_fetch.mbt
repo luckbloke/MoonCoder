@@ -9,8 +9,10 @@ let web_fetch_untrusted_notice : String =
 ///|
 fn web_fetch_request_headers() -> Array[(String, String)] {
   [
-    ("User-Agent", "Mozilla/5.0 (compatible; mooncoder/0.2 web_fetch)"),
-    ("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"),
+    // 使用常规桌面浏览器 UA：部分站点（如百度）会对非浏览器 UA 返回
+    // 仅含 JS 跳转的空壳页面，导致内置浏览器提取不到正文。
+    ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"),
+    ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
     ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6"),
   ]
 }
@@ -252,6 +254,108 @@ fn web_fetch_strip_element(html : String, tag : String) -> String {
 }
 
 ///|
+/// 判断小写开标签内容（含标签名与属性）是否声明了不可见元素。
+fn web_fetch_attrs_hidden(attrs_lower : String) -> Bool {
+  let mut a = attrs_lower.trim().to_owned()
+  if a.has_suffix("/") {
+    a = a[:a.length() - 1].trim().to_owned()
+  }
+  let s = " " + a + " "
+  if s.contains(" aria-hidden=\"true\"") || s.contains(" aria-hidden='true'") ||
+    s.contains(" aria-hidden=true") || s.contains(" aria-hidden ") {
+    return true
+  }
+  // 注意：不按裸 `hidden` 属性/类名删除——很多站点（React streaming 等）把
+  // 真正正文放在 hidden 容器里再由脚本搬到可见位置，删掉会得到空页面。
+  s.contains("display:none") || s.contains("display: none") ||
+  s.contains("visibility:hidden") || s.contains("visibility: hidden")
+}
+
+///|
+/// 删除带 hidden / aria-hidden="true" / display:none 等属性的隐藏元素
+/// （例如页面里预渲染的骨架屏或备用表格），避免隐藏文本混入正文。
+fn web_fetch_strip_hidden_elements(html : String) -> String {
+  let mut cur = html
+  let mut low = ascii_lower(cur)
+  let mut search_from = 0
+  let mut attempts = 0
+  while attempts < 800 {
+    attempts += 1
+    if search_from >= low.length() {
+      break
+    }
+    let rel = match low[search_from:].find("<") {
+      None => break
+      Some(i) => i
+    }
+    let start = search_from + rel
+    let tag_end = match low[start:].find(">") {
+      None => break
+      Some(i) => start + i
+    }
+    let inner = low[start + 1:tag_end].trim().to_owned()
+    if inner == "" || inner.has_prefix("/") || inner.has_prefix("!") ||
+      inner.has_prefix("?") {
+      search_from = tag_end + 1
+      continue
+    }
+    let name = web_fetch_first_token(inner)
+    if name == "" || !web_fetch_attrs_hidden(inner) {
+      search_from = tag_end + 1
+      continue
+    }
+    // 查找配对的结束标签（处理同名嵌套）；找不到时不删除后续正文。
+    let mut depth = 1
+    let mut pos = tag_end + 1
+    let mut removed_end = -1
+    let mut steps = 0
+    while pos < low.length() && steps < 20000 {
+      steps += 1
+      let lt_rel = match low[pos:].find("<") {
+        None => break
+        Some(i) => i
+      }
+      let lt = pos + lt_rel
+      let gt_rel = match low[lt:].find(">") {
+        None => break
+        Some(i) => i
+      }
+      let gt = lt + gt_rel
+      let inside = low[lt + 1:gt].trim().to_owned()
+      if inside != "" && !inside.has_prefix("!") && !inside.has_prefix("?") {
+        let closing = inside.has_prefix("/")
+        let body = if closing {
+          inside[1:].trim().to_owned()
+        } else {
+          inside
+        }
+        let tname = web_fetch_first_token(body)
+        if tname == name {
+          if closing {
+            depth -= 1
+            if depth == 0 {
+              removed_end = gt + 1
+              break
+            }
+          } else if !body.has_suffix("/") {
+            depth += 1
+          }
+        }
+      }
+      pos = gt + 1
+    }
+    if removed_end < 0 {
+      search_from = tag_end + 1
+    } else {
+      cur = cur[:start].to_owned() + " " + cur[removed_end:].to_owned()
+      low = ascii_lower(cur)
+      search_from = start
+    }
+  }
+  cur
+}
+
+///|
 fn web_fetch_is_block_tag(name : String) -> Bool {
   match name {
     "p"
@@ -445,6 +549,7 @@ fn web_fetch_extract_title(html : String) -> String {
 fn web_fetch_strip_tags(html : String) -> String {
   let sb = StringBuilder()
   let mut in_tag = false
+  let mut last_ws = true
   let tag_buf = StringBuilder()
   for ch in html {
     if ch == '<' {
@@ -459,10 +564,14 @@ fn web_fetch_strip_tags(html : String) -> String {
         raw
       }
       let name = web_fetch_first_token(body)
-      if web_fetch_is_block_tag(name) {
-        sb.write_char('\n')
-      } else {
-        sb.write_char(' ')
+      // 相邻块级标签只产生一个换行；行内标签只补一个空格，避免空行刷屏。
+      if !last_ws {
+        if web_fetch_is_block_tag(name) {
+          sb.write_char('\n')
+        } else {
+          sb.write_char(' ')
+        }
+        last_ws = true
       }
     } else if in_tag {
       if tag_buf.to_string().length() < 40 {
@@ -470,35 +579,27 @@ fn web_fetch_strip_tags(html : String) -> String {
       }
     } else {
       sb.write_char(ch)
+      last_ws = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
     }
   }
   sb.to_string()
 }
 
 ///|
-/// 合并空白并保留段落结构：每行去首尾/连续空白；连续空行压成一个空行。
+/// 合并空白：每行去首尾/连续空白，连续空行折叠掉，避免大量无意义空行。
 fn web_fetch_normalize_text(s : String) -> String {
   let out = StringBuilder()
   let mut has_content = false
-  let mut pending_break = false
   for raw_line in s.split("\n") {
     let line = collapse_ws(raw_line.to_owned())
     if line == "" {
-      if has_content {
-        pending_break = true
-      }
       continue
     }
     if has_content {
-      if pending_break {
-        out.write_string("\n\n")
-      } else {
-        out.write_char('\n')
-      }
+      out.write_char('\n')
     }
     out.write_string(line)
     has_content = true
-    pending_break = false
   }
   out.to_string()
 }
@@ -532,9 +633,10 @@ fn web_fetch_looks_binary(body : String) -> Bool {
 fn web_fetch_extract_page(html : String, max_chars : Int) -> (String, String) {
   let title = web_fetch_extract_title(html)
   let mut clean = web_fetch_strip_comments(html)
-  for tag in ["script", "style", "noscript", "template", "svg", "canvas", "iframe"] {
+  for tag in ["head", "script", "style", "noscript", "template", "svg", "canvas", "iframe"] {
     clean = web_fetch_strip_element(clean, tag)
   }
+  clean = web_fetch_strip_hidden_elements(clean)
   let stripped = web_fetch_strip_tags(clean)
   let decoded = web_fetch_decode_entities(stripped)
   let normalized = web_fetch_normalize_text(decoded)
@@ -618,4 +720,76 @@ async fn web_fetch_async(
     return "ERROR: 抓取已取消"
   }
   web_fetch_format_result(u, status, body, limit)
+}
+
+///|
+/// 内置浏览器使用的网页抓取：允许本机/内网地址（与 AI 工具调用的 SSRF 限制不同），
+/// 跟随最多 5 次重定向，返回 (最终 URL, 标题, 正文纯文本)。
+pub async fn web_browser_fetch(
+  url : String,
+  max_chars~ : Int = 30000,
+) -> Result[(String, String, String), String] {
+  let u = url.trim().to_owned()
+  if u == "" {
+    return Err("缺少 URL")
+  }
+  if u.length() > 2048 {
+    return Err("URL 过长（最多 2048 字符）")
+  }
+  let lower = ascii_lower(u)
+  if !(lower.has_prefix("http://") || lower.has_prefix("https://")) {
+    return Err("只支持 HTTP(S) 地址")
+  }
+  let host = web_fetch_url_host(u)
+  if host == "" {
+    return Err("URL 缺少主机名")
+  }
+  let limit = max_chars.clamp(min=200, max=200000)
+  let headers = search_request_headers(web_fetch_request_headers())
+  let mut cur = u
+  let mut final_status = 0
+  let mut final_body = ""
+  let mut network_error = ""
+  for i = 0; i < 6; i = i + 1 {
+    let once = try {
+      @async.with_timeout(20000, async fn() {
+        let (header, message_body) = @http.get(cur, headers~)
+        let loc = match header.headers.get(@http.CaseInsensitiveString("location")) {
+          Some(v) => v
+          None => ""
+        }
+        (header.code, @utf8.decode_lossy(message_body.binary()), loc)
+      })
+    } catch {
+      e => (-1, "网络错误: \{e}", "")
+    }
+    let (status, body, loc) = once
+    if status <= 0 {
+      network_error = body
+    }
+    final_status = status
+    final_body = body
+    if status == 301 || status == 302 || status == 303 || status == 307 ||
+      status == 308 {
+      if loc != "" && i < 5 {
+        cur = resolve_redirect_url(cur, loc)
+        continue
+      }
+      if loc != "" {
+        return Err("重定向次数过多")
+      }
+    }
+    break
+  }
+  if final_status <= 0 {
+    return Err(if network_error == "" { "网络错误" } else { network_error })
+  }
+  if final_status < 200 || final_status >= 300 {
+    return Err("HTTP " + final_status.to_string())
+  }
+  if web_fetch_looks_binary(final_body) {
+    return Err("该链接返回的是二进制内容，无法显示")
+  }
+  let (title, text) = web_fetch_extract_page(final_body, limit)
+  Ok((cur, title, text))
 }

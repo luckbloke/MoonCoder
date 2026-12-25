@@ -122,7 +122,8 @@ async fn desktop_run_multi_agent(
         if m.role == "ai" &&
           (m.text.trim().to_owned() != "" ||
             m.reasoning.trim().to_owned() != "" ||
-            m.tool_log.length() > 0) {
+            m.tool_log.length() > 0 ||
+            m.diffs.length() > 0) {
           has_ai = true
         }
       }
@@ -166,6 +167,10 @@ async fn desktop_run_multi_agent(
   // 并行执行者视图：执行者下标 → (origin 消息 mid, 子会话 id, 子会话消息 mid)。
   // 每名执行者有独立的侧栏子会话与转录，互不交错。
   let exec_views : Ref[Map[Int, (Int, Int, Int)]] = Ref(Map([]))
+  // 每名执行者最近一次文件写入前的快照（按执行者下标隔离，避免并行错配）。
+  let exec_pending : Ref[Map[Int, PendingFileEdit]] = Ref(Map([]))
+  // 规划者/单执行者路径的待结算文件编辑快照。
+  let planner_pending : Ref[PendingFileEdit?] = Ref(None)
   // 写入原语：mid <= 0 或目标已消失返回 false（调用方据此跳过持久化 / 重绘）。
   let write_msg = fn(sid : Int, mid : Int, f : (ChatMsg) -> Unit) -> Bool {
     if mid <= 0 {
@@ -190,6 +195,7 @@ async fn desktop_run_multi_agent(
     let copy_text = Ref("")
     let copy_reasoning = Ref("")
     let copy_tools : Array[String] = []
+    let copy_diffs : Array[FileDiff] = []
     let main_ok = write_msg(task_session_id, stage_mid.val, fn(m) {
       if m.agent == "" {
         m.agent = title
@@ -198,6 +204,9 @@ async fn desktop_run_multi_agent(
       copy_reasoning.val = m.reasoning
       for t in m.tool_log {
         copy_tools.push(t)
+      }
+      for d in m.diffs {
+        copy_diffs.push(d)
       }
     })
     if !main_ok {
@@ -225,6 +234,9 @@ async fn desktop_run_multi_agent(
       cm.reasoning = copy_reasoning.val
       for t in copy_tools {
         cm.tool_log.push(t)
+      }
+      for d in copy_diffs {
+        cm.diffs.push(d)
       }
       child_mid.val = cm.mid
       cs.msgs.push(cm)
@@ -418,6 +430,10 @@ async fn desktop_run_multi_agent(
       ignore(write_msg(task_session_id, omid, push))
       ignore(write_msg(cid, cmid, push))
     }
+    match desktop_diff_prepare(task_workdir, name, args) {
+      Some(p) => exec_pending.val.set(idx, p)
+      None => exec_pending.val.remove(idx)
+    }
     desktop_repaint(ctx)
   }
   let exec_tool_result = fn(idx : Int, result : String) -> Unit {
@@ -434,6 +450,28 @@ async fn desktop_run_multi_agent(
       let push = fn(m : ChatMsg) { m.tool_log.push(line) }
       ignore(write_msg(task_session_id, omid, push))
       ignore(write_msg(cid, cmid, push))
+    }
+    match exec_pending.val.get(idx) {
+      Some(p) => {
+        exec_pending.val.remove(idx)
+        match desktop_diff_finish(p, result) {
+          Some(d) => {
+            let d_copy = d
+            if exec_view(idx) is Some(v) {
+              let (omid, cid, cmid) = v
+              let push = fn(m : ChatMsg) {
+                desktop_msg_push_diff(m, d_copy)
+              }
+              ignore(write_msg(task_session_id, omid, push))
+              ignore(write_msg(cid, cmid, push))
+            }
+            desktop_preview_on_file_changed(ctx, d_copy.abs_path)
+            desktop_persist_sessions_throttled(ctx)
+          }
+          None => ()
+        }
+      }
+      None => ()
     }
     desktop_repaint(ctx)
   }
@@ -487,6 +525,7 @@ async fn desktop_run_multi_agent(
       let push = fn(m : ChatMsg) { m.tool_log.push(line) }
       ignore(write_msg(task_session_id, stage_mid.val, push))
       ignore(write_msg(child_id.val, child_mid.val, push))
+      planner_pending.val = desktop_diff_prepare(task_workdir, name, args)
       desktop_repaint(ctx)
     },
     on_tool_result=fn(result) {
@@ -499,6 +538,24 @@ async fn desktop_run_multi_agent(
       let push = fn(m : ChatMsg) { m.tool_log.push(line) }
       ignore(write_msg(task_session_id, stage_mid.val, push))
       ignore(write_msg(child_id.val, child_mid.val, push))
+      match planner_pending.val {
+        Some(p) => {
+          planner_pending.val = None
+          match desktop_diff_finish(p, result) {
+            Some(d) => {
+              let d_copy = d
+              let push_diff = fn(m : ChatMsg) {
+                desktop_msg_push_diff(m, d_copy)
+              }
+              ignore(write_msg(task_session_id, stage_mid.val, push_diff))
+              ignore(write_msg(child_id.val, child_mid.val, push_diff))
+              desktop_preview_on_file_changed(ctx, d_copy.abs_path)
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
       desktop_persist_sessions_throttled(ctx)
       desktop_repaint(ctx)
     },
@@ -910,6 +967,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
         let content = Ref("")
         let got_content = Ref(false)
         let dropped = Ref(false)
+        let pending_edit : Ref[PendingFileEdit?] = Ref(None)
         let apply = fn(f : (ChatMsg) -> Unit) -> Bool {
           let ok = desktop_msg_with(ctx.state.val.sessions, task_session_id, ai_mid, f)
           if !ok && !dropped.val {
@@ -1044,6 +1102,7 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
               a = @mooncoder.js_substr(a, 0, 60) + "…"
             }
             ignore(apply(fn(m) { m.tool_log.push("[运行] \{name} \{a}") }))
+            pending_edit.val = desktop_diff_prepare(task_workdir, name, args)
             desktop_repaint(ctx)
           }
           let on_tool_result = fn(result : String) {
@@ -1056,6 +1115,21 @@ fn desktop_submit(ctx : DesktopCtx) -> Unit {
             }
             let text = "[完成] \{r}"
             ignore(apply(fn(m) { m.tool_log.push(text) }))
+            match pending_edit.val {
+              Some(p) => {
+                pending_edit.val = None
+                match desktop_diff_finish(p, result) {
+                  Some(d) => {
+                    let d_copy = d
+                    ignore(apply(fn(m) { desktop_msg_push_diff(m, d_copy) }))
+                    desktop_preview_on_file_changed(ctx, d_copy.abs_path)
+                    desktop_persist_sessions_throttled(ctx)
+                  }
+                  None => ()
+                }
+              }
+              None => ()
+            }
             desktop_persist_sessions_throttled(ctx)
             desktop_repaint(ctx)
           }

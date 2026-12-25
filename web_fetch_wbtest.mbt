@@ -24,6 +24,27 @@ test "web_fetch extracts title and cleans html to text" {
 }
 
 ///|
+test "web_fetch skips hidden elements and collapses blank lines" {
+  let html = "<html><head><title>正文页</title></head><body><section aria-hidden=\"true\"><table><tr><th>A</th><th>B</th></tr><tr><td>12</td><td>13</td></tr></table></section><div aria-hidden=\"true\">隐藏内容</div><div style=\"display: none\">也不可见</div><div style=\"display:none\"><span>嵌套隐藏</span></div><p>可见正文</p><div class=\"hidden-like\">类名不是隐藏</div><div hidden>动态正文</div></body></html>"
+  let (title, text) = web_fetch_extract_page(html, 4000)
+  assert_eq(title, "正文页")
+  assert_true(!text.contains("隐藏内容"))
+  assert_true(!text.contains("也不可见"))
+  assert_true(!text.contains("嵌套隐藏"))
+  assert_true(!text.contains("\n12\n"))
+  assert_true(text.contains("可见正文"))
+  assert_true(text.contains("类名不是隐藏"))
+  assert_true(text.contains("动态正文"))
+  assert_true(!text.contains("\n\n"))
+  // 关闭标签不产生空行
+  let compact = web_fetch_extract_page(
+    "<body><table><tr><th>A</th><th>B</th></tr></table><p>X</p><p>Y</p></body>",
+    4000,
+  )
+  assert_eq(compact.1, "A\nB\nX\nY")
+}
+
+///|
 test "web_fetch clips long text and decodes entities" {
   let mut body = ""
   for _i in 0..<300 {

@@ -594,7 +594,7 @@ fn desktop_input_box_width(
 fn desktop_input_rows(ctx : DesktopCtx) -> Array[(String, Int, Int)] {
   let state = ctx.state.val
   let side = if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }
-  let wsp = if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }
+  let wsp = desktop_workspace_layout_width(ctx)
   let input_w = desktop_input_box_width(state, side, wsp)
   desktop_input_wrap(state.input, desktop_input_text_width(input_w))
 }
@@ -617,7 +617,7 @@ fn desktop_input_height(state : AppState, input_w : Double) -> Double {
 ///|
 fn desktop_input_height_of(ctx : DesktopCtx) -> Double {
   let side = if ctx.sidebar_open.val { SIDEBAR_W } else { 0.0 }
-  let wsp = if ctx.workspace_open.val { WORKSPACE_W } else { 0.0 }
+  let wsp = desktop_workspace_layout_width(ctx)
   let input_w = desktop_input_box_width(ctx.state.val, side, wsp)
   let queue_h = desktop_queue_height(desktop_queue_active(ctx).length())
   let queue_gap = if queue_h > 0.0 { 8.0 } else { 0.0 }
@@ -631,6 +631,66 @@ fn desktop_msg_prefix(role : String) -> String {
     "ai" => ""
     _ => "• "
   }
+}
+
+///|
+/// 工具日志条目按行拆分并去掉空行（与 desktop_tool_log_display 相同规则）。
+fn desktop_tool_log_lines(entry : String) -> Array[String] {
+  let lines : Array[String] = []
+  for line in entry.split("\n") {
+    let t = line.trim().to_owned()
+    if t != "" {
+      lines.push(t)
+    }
+  }
+  lines
+}
+
+///|
+/// 单条工具执行结果是否可折叠：多行结果默认折叠成首行一行，点击再展开（类似 diff 卡片）。
+fn desktop_tool_entry_foldable(entry : String) -> Bool {
+  desktop_tool_log_lines(entry).length() > 1
+}
+
+///|
+/// 单条工具执行结果当前是否展开（缺省折叠；状态仅内存，与 diff 卡片一致）。
+fn desktop_tool_entry_expanded(msg : ChatMsg, entry_idx : Int) -> Bool {
+  match msg.tool_open.get(entry_idx) {
+    Some(v) => v
+    None => false
+  }
+}
+
+///|
+/// 单条工具执行结果头部：单行直接显示；多行折叠为 `▸ 首行  …（+N 行）`，展开为 `▾ 首行`。
+fn desktop_tool_entry_header(entry : String, expanded : Bool) -> String {
+  let lines = desktop_tool_log_lines(entry)
+  if lines.length() == 0 {
+    ""
+  } else if lines.length() == 1 {
+    lines[0]
+  } else if expanded {
+    "▾ " + lines[0]
+  } else {
+    "▸ " + lines[0] + "  …（+" + (lines.length() - 1).to_string() + " 行）"
+  }
+}
+
+///|
+/// 展开时的正文（去掉已作为头部的首行）；折叠或单行时为空串。
+fn desktop_tool_entry_body(entry : String) -> String {
+  let lines = desktop_tool_log_lines(entry)
+  if lines.length() <= 1 {
+    return ""
+  }
+  let sb = StringBuilder()
+  for i in 1..<lines.length() {
+    if i > 1 {
+      sb.write_char('\n')
+    }
+    sb.write_string(lines[i])
+  }
+  sb.to_string()
 }
 
 ///|
@@ -671,10 +731,38 @@ fn desktop_msg_extra_rows(
     n += 1
     if msg.show_tools {
       for i, entry in msg.tool_log {
+        let foldable = desktop_tool_entry_foldable(entry)
+        let expanded = desktop_tool_entry_expanded(msg, i)
         n += desktop_wrap_cached(
           ctx,
-          "\{slot}:t\{i}",
-          entry,
+          "\{slot}:t\{i}:h",
+          desktop_tool_entry_header(entry, foldable && expanded),
+          max_width,
+          SMALL_SIZE,
+        ).length()
+        if foldable && expanded {
+          let body = desktop_tool_entry_body(entry)
+          if body != "" {
+            n += desktop_wrap_cached(
+              ctx,
+              "\{slot}:t\{i}:b",
+              body,
+              max_width,
+              SMALL_SIZE,
+            ).length()
+          }
+        }
+      }
+    }
+  }
+  for di, d in msg.diffs {
+    n += 1
+    if d.expanded {
+      for li, ln in d.lines {
+        n += desktop_wrap_cached(
+          ctx,
+          "\{slot}:d\{di}:\{li}",
+          desktop_diff_line_display(ln),
           max_width,
           SMALL_SIZE,
         ).length()
@@ -709,6 +797,10 @@ fn pt_in(rect : @primitives.Rect, p : @primitives.Point) -> Bool {
 /// Desired cursor for the current pointer position (0 arrow / 1 hand / 2 text).
 fn desktop_cursor_for(ctx : DesktopCtx, p : @primitives.Point) -> Int {
   let l = ctx.layout.val
+  // Dragging the workspace edge always shows the horizontal resize cursor.
+  if ctx.workspace_resize_drag.val {
+    return 3
+  }
   // Confirm dialog is the topmost layer.
   if ctx.pending_confirm.val is Some(_) {
     if pt_in(l.confirm_allow_rect, p) ||
@@ -875,7 +967,36 @@ fn desktop_cursor_for(ctx : DesktopCtx, p : @primitives.Point) -> Int {
   if ctx.panel_open.val == 2 && pt_in(l.model_search_rect, p) {
     return 2
   }
+  if ctx.workspace_open.val && pt_in(l.workspace_resize_rect, p) {
+    return 3
+  }
   for _, (_, r) in l.workspace_file_rects {
+    if pt_in(r, p) {
+      return 1
+    }
+  }
+  for _, (_, r) in l.workspace_tab_rects {
+    if pt_in(r, p) {
+      return 1
+    }
+  }
+  if ctx.workspace_open.val && ctx.workspace_tab.val == "browser" {
+    if pt_in(l.browser_back_rect, p) ||
+      pt_in(l.browser_forward_rect, p) ||
+      pt_in(l.browser_reload_rect, p) {
+      return 1
+    }
+    if pt_in(l.browser_url_rect, p) {
+      return 2
+    }
+    if pt_in(l.browser_body_rect, p) {
+      return 0
+    }
+  }
+  if ctx.workspace_open.val && pt_in(l.preview_body_rect, p) {
+    return 0
+  }
+  for _, (_, _, r) in l.diff_headers {
     if pt_in(r, p) {
       return 1
     }
@@ -917,7 +1038,8 @@ fn desktop_cursor_for(ctx : DesktopCtx, p : @primitives.Point) -> Int {
 fn desktop_update_cursor(ctx : DesktopCtx) -> Unit {
   let (p, inside) = ctx.hover_pos.val
   let want = if inside { desktop_cursor_for(ctx, p) } else { 0 }
-  if want != ctx.cursor_kind.val {
+  let prev = ctx.cursor_kind.val
+  if want != prev {
     ctx.cursor_kind.val = want
     let cur = match want {
       1 => @platform.Cursor::PointingHand
@@ -925,5 +1047,12 @@ fn desktop_update_cursor(ctx : DesktopCtx) -> Unit {
       _ => @platform.Cursor::Arrow
     }
     ignore(ctx.host.set_cursor(cur))
+  }
+  // 工作区边界左右拖动光标：平台 Cursor 枚举没有水平缩放，走自定义 FFI。
+  let hwnd = g_desktop_hwnd.val
+  if want == 3 {
+    ignore(desktop_set_hresize_cursor(hwnd, 1))
+  } else if prev == 3 {
+    ignore(desktop_set_hresize_cursor(hwnd, 0))
   }
 }

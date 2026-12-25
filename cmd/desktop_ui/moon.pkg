@@ -10,6 +10,7 @@ import {
   "mooncoder/orchestrator" @orchestrator,
   "mooncoder/verify" @verify,
   "moonbitlang/core/json" @json,
+  "moonbitlang/core/encoding/utf8" @utf8,
   "moonbitlang/core/async",
   "moonbitlang/core/async/external_loop_integration",
 }

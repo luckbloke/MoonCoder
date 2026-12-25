@@ -172,6 +172,10 @@ fn desktop_msg_json(sb : StringBuilder, m : ChatMsg) -> Unit {
       sb.write_string(",\"show_tools\":false")
     }
   }
+  if m.diffs.length() > 0 {
+    sb.write_string(",\"diffs\":")
+    sb.write_string(desktop_msg_diffs_json(m.diffs))
+  }
   sb.write_string("}")
 }
 
@@ -310,6 +314,7 @@ priv struct PersistMsg {
   sr : Bool
   st : Bool
   tlog : Int // 已落盘工具日志条数
+  dhash : Int // 已落盘 diffs 内容指纹
 }
 
 ///|
@@ -424,6 +429,7 @@ fn desktop_session_shadow(s : Session) -> PersistSession {
       sr: m.show_reasoning,
       st: m.show_tools,
       tlog: m.tool_log.length(),
+      dhash: desktop_diff_fingerprint(m.diffs),
     })
   }
   PersistSession::{ fp: desktop_session_meta_fp(s), msgs }
@@ -651,9 +657,13 @@ fn desktop_persist_incremental(sessions : Array[Session], active : Int) -> Unit 
               } else {
                 r.length() > ps.rlen && tail_reason == ps.rtail
               }
+              let dhash = desktop_diff_fingerprint(m.diffs)
+              let tool_log_same = m.tool_log.length() == ps.tlog
+              let diffs_same = dhash == ps.dhash
               let same_flags = m.show_reasoning == ps.sr &&
                 m.show_tools == ps.st &&
-                m.tool_log.length() == ps.tlog
+                tool_log_same &&
+                diffs_same
               // 长度相同但内容被换掉（重新生成 / 中间改写）也必须算变化，
               // 否则这条更新会静默丢失。内容摘要能覆盖「长度与尾部都不变、
               // 只有中间被改」的情况（审计 P1-3）。
@@ -663,7 +673,9 @@ fn desktop_persist_incremental(sessions : Array[Session], active : Int) -> Unit 
                 hash_reason != ps.rhash ||
                 !same_flags
               if changed {
-                if text_ok && reason_ok {
+                // `p` 增量行不携带 tool_log / diffs：这两者变化时必须整条替换，
+                // 否则重启重放后折叠区与 diff 卡片会丢失。
+                if text_ok && reason_ok && tool_log_same && diffs_same {
                   desktop_journal_write_p(sb, s, m, ps)
                 } else {
                   desktop_journal_write_r(sb, s, m)
@@ -967,6 +979,20 @@ fn desktop_msg_from_map(mm : Map[String, @json.Json]) -> ChatMsg {
     Some(@json.Number(n, ..)) => show_tools = n != 0.0
     _ => ()
   }
+  let diffs : Array[FileDiff] = []
+  match mm.get("diffs") {
+    Some(@json.Array(items)) =>
+      for it in items {
+        if diffs.length() >= DIFF_MAX_PER_MSG {
+          break
+        }
+        match desktop_diff_from_json(it) {
+          Some(d) => diffs.push(d)
+          None => ()
+        }
+      }
+    _ => ()
+  }
   let cm = if agent != "" {
     if mid > 0 {
       desktop_msg_loaded(mid, "ai", text, agent)
@@ -984,6 +1010,9 @@ fn desktop_msg_from_map(mm : Map[String, @json.Json]) -> ChatMsg {
     cm.tool_log.push(entry)
   }
   cm.show_tools = show_tools
+  for d in diffs {
+    cm.diffs.push(d)
+  }
   cm
 }
 
@@ -1505,8 +1534,10 @@ priv struct ChatMsg {
   mut reasoning : String // streaming 思考链（GLM reasoning_content）
   mut show_reasoning : Bool
   tool_log : Array[String] // 工具调用折叠区条目
+  tool_open : Map[Int, Bool] // 单条工具执行结果是否展开（下标 → 展开；缺省折叠，仅内存态）
   mut show_tools : Bool
   mut agent : String // 多 Agent 协同时的子 Agent 名称（空 = 普通消息）
+  diffs : Array[FileDiff] // 本轮 write_file/edit 产生的文件改动（可展开查看）
 }
 
 ///|
@@ -1539,8 +1570,10 @@ fn desktop_msg(role : String, text : String) -> ChatMsg {
     reasoning: "",
     show_reasoning: false,
     tool_log: [],
+    tool_open: Map([]),
     show_tools: true,
     agent: "",
+    diffs: [],
   }
 }
 
@@ -1556,8 +1589,10 @@ fn desktop_agent_msg(agent : String, text : String) -> ChatMsg {
     reasoning: "",
     show_reasoning: false,
     tool_log: [],
+    tool_open: Map([]),
     show_tools: true,
     agent,
+    diffs: [],
   }
 }
 
@@ -1572,8 +1607,10 @@ fn desktop_msg_loaded(mid : Int, role : String, text : String, agent : String) -
     reasoning: "",
     show_reasoning: false,
     tool_log: [],
+    tool_open: Map([]),
     show_tools: true,
     agent,
+    diffs: [],
   }
 }
 

@@ -51,6 +51,31 @@ pub struct SceneLayout {
 const MIN_INPUT_W : Double = 80.0
 
 ///|
+/// 工作区面板宽度的统一收敛：限制在 [WORKSPACE_MIN_W, 窗口可用上限] 内，
+/// 并给会话区/输入区保留至少 MIN_CHAT_W，避免拖宽工作区把正文挤没。
+/// 传入非法值时回落到默认宽度。
+fn desktop_workspace_width_resolve(
+  width : Double,
+  sidebar_open : Bool,
+  requested : Double,
+) -> Double {
+  let sidebar_w = if sidebar_open { SIDEBAR_W } else { 0.0 }
+  let safe_width = if width.is_nan() || width < 0.0 { 0.0 } else { width }
+  let room = safe_width - sidebar_w - MARGIN * 2.0 - 14.0 - MIN_CHAT_W
+  let hi = if room.is_nan() || room < WORKSPACE_MIN_W {
+    WORKSPACE_MIN_W
+  } else {
+    room
+  }
+  let want = if requested.is_nan() || requested <= 0.0 {
+    WORKSPACE_W
+  } else {
+    requested
+  }
+  desktop_clamp(want, WORKSPACE_MIN_W, hi)
+}
+
+///|
 /// 输入区横向几何：`(是否显示发送按钮, send_x, input_w)`。
 ///
 /// `desktop_input_height` 需要先知道宽度才能算换行行数，而布局里又要用高度，
@@ -119,16 +144,21 @@ fn desktop_layout_metrics(
   notice_shown : Bool,
   input_height : Double,
   queue_h~ : Double = 0.0,
+  workspace_w~ : Double = WORKSPACE_W,
 ) -> SceneLayout {
   let sidebar_w = if sidebar_open { SIDEBAR_W } else { 0.0 }
-  let workspace_w = if workspace_open { WORKSPACE_W } else { 0.0 }
+  let ws_w = if workspace_open {
+    desktop_clamp(workspace_w, 0.0, 100000.0)
+  } else {
+    0.0
+  }
   let toolbar_top = HEADER_H
   let notice_h = if notice_shown { 22.0 } else { 0.0 }
   let content_left = MARGIN + sidebar_w
   // 审计 P0：窗口被拖窄时 raw_right 会小于 content_left，下游
   // `clamp(min=content_left, max=content_right)` 便成了空区间 → panic。
   // 这里先把右边界钉在左边界右侧，横向布局永远有 1px 可用宽度。
-  let raw_right = width - workspace_w - MARGIN - 14.0
+  let raw_right = width - ws_w - MARGIN - 14.0
   let content_right = if raw_right < content_left + 1.0 {
     content_left + 1.0
   } else {
@@ -139,7 +169,7 @@ fn desktop_layout_metrics(
   let ch_w = desktop_clamp(content_right - content_left, 1.0, 100000.0)
   let transcript_top = toolbar_top + TOOLBAR_H + ch_h + SP_2 + notice_h
   let (send_visible, send_x, input_w) = desktop_layout_input_geometry(
-    width, sidebar_w, workspace_w,
+    width, sidebar_w, ws_w,
   )
   // 审计 P2：窗口极小时（如 360×320 + 多行输入）输入区顶部会顶到聊天标题栏
   // 甚至状态栏上面，视觉上重叠。这里给下界：最多紧贴文稿区顶部，剩下的空间
@@ -166,7 +196,7 @@ fn desktop_layout_metrics(
   } else {
     desktop_rect(0.0, 0.0, 0.0, 0.0)
   }
-  let text_w = desktop_layout_text_width(width, sidebar_w, workspace_w)
+  let text_w = desktop_layout_text_width(width, sidebar_w, ws_w)
   let msgs_rect = desktop_rect(
     content_left,
     transcript_top,
@@ -174,7 +204,7 @@ fn desktop_layout_metrics(
     desktop_clamp(queue_top - 10.0 - transcript_top, 0.0, 100000.0),
   )
   let track_rect = desktop_rect(
-    width - workspace_w - 8.0,
+    width - ws_w - 8.0,
     transcript_top,
     4.0,
     msgs_rect.size().height(),
@@ -192,7 +222,7 @@ fn desktop_layout_metrics(
     width,
     height,
     sidebar_w,
-    workspace_w,
+    workspace_w: ws_w,
     toolbar_top,
     notice_h,
     content_left,

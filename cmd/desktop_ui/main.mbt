@@ -86,6 +86,8 @@ impl @external_loop_integration.ExternalEventLoop for GpuiLoop with fn poll(
       desktop_handle_events(self.ctx, events)
     }
   }
+  // WebView2 异步状态落地（URL/标题/加载/前进后退/失败回落）。
+  desktop_browser_poll(self.ctx)
   // 生成结束后自动发送该会话队列里的下一条消息。
   desktop_maybe_flush_queue(self.ctx)
   desktop_present_if_dirty(self.ctx)
@@ -227,7 +229,12 @@ pub async fn desktop_main(host : &DesktopHost) -> Unit {
     cursor_kind: Ref(-1),
     sidebar_open: Ref(true),
     workspace_open: Ref(false),
+    workspace_w: Ref(WORKSPACE_W),
+    workspace_resize_drag: Ref(false),
     workspace_files: Ref([]),
+    workspace_tab: Ref("files"),
+    workspace_preview_tabs: Ref([]),
+    browser: Ref(desktop_browser_default()),
     workspace_path: Ref(if cwd_env == "" { "." } else { cwd_env }),
     workspace_browse_path: Ref(if cwd_env == "" { "." } else { cwd_env }),
     workspace_dirs: Ref([]),

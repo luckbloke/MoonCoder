@@ -16,7 +16,7 @@
 - **测试验证闭环**：自动识别 MoonBit / Node / Rust / Go / Python / CMake 等项目，运行构建与测试，失败回灌执行者自动修复；`/verify` 可手动触发
 - **流式输出**：SSE 增量解析，思考链（reasoning）与正文实时显示，可折叠
 - **provider**：OpenAI 兼容端点（默认智谱 GLM，可配置任意厂商），网络错误自动重试
-- **桌面 UI**：gpui.mbt（win32-d3d11），会话侧栏 / 工作区面板 / 模型管理 / 5 套配色主题 / IME 跟随
+- **桌面 UI**：gpui.mbt（win32-d3d11），会话侧栏 / 可拖宽右侧工作区面板（标签页：内嵌浏览器 / 文件预览 / 文件列表）/ 模型管理 / 5 套配色主题 / IME 跟随；工作区浏览器在 Windows 上内嵌 WebView2 渲染真实网页（地址栏、后退 / 前进 / 刷新与页面状态同步），WebView2 不可用（如 Linux）时自动回落到内置 HTML 正文提取模式；write_file / edit 的文件改动以逐行 diff 卡片折叠展示并随消息持久化；会话内每条多行的工具执行结果默认折叠为一行头部（`▸ 首行  …（+N 行）`，类似 diff 卡片），点击展开正文、再点收起（整组「▸ 工具调用（N）」仍可整体收起/展开，单条展开态为内存态不落盘）
 - **能力服务**：MCP stdio（`--mcp`）与 HTTP JSON-RPC（`--serve [port]`，默认要求 token 鉴权）
 
 ## 构建
@@ -49,6 +49,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\package.ps1
 
 - `dist-win\mooncoder-desktop.exe`：由 `_build\native\<profile>\build\cmd\desktop\desktop.exe` 经 `scripts\windows\finalize-desktop.ps1` 去控制台窗口 + 嵌入图标得到
 - `dist-win\mooncoder-cli.exe`：由 `_build\native\<profile>\build\cmd\cli\cli.exe` 复制，并用 `scripts\windows\set-exe-icon.py embed` 嵌入图标
+- `dist-win\WebView2Loader.dll`：内嵌浏览器的 WebView2 Loader，`package.ps1` 自动从 `cmd\desktop_ui\webview2\` 复制，**必须与 `mooncoder-desktop.exe` 同目录**；依赖系统的 WebView2 Runtime（Windows 11 自带，Windows 10 可安装 Evergreen Runtime），缺失或创建失败时右侧浏览器自动回落到内置 HTML 正文提取模式
 
 `package.ps1` 打包完成后会**自动删除 `_build` 临时目录**，只保留 `dist-win\` 下的最终可执行程序（与 Linux 的 `dist-linux\` 一致）；原始 `_build` 产物仅在加 `-KeepBuild` 或手动 `moon build` 时保留。运行期生成的配置/会话文件（`mooncoder-ui.json`、`mooncoder-sessions.json` 等）位于 exe 同目录；若之前用的是旧的 `dist\` 目录，把需要的配置文件复制到 `dist-win\` 即可。
 
@@ -103,6 +104,7 @@ moon build --target native --release cmd/cli
   - `dist-linux/mooncoder-cli.png`（256×256 CLI 图标，与 Windows `mooncoder-cli.ico` 同一终端提示符图案）
 - 图标：桌面端窗口创建后会由 `cmd/desktop_linux/x11_icon.c` 通过 `_NET_WM_ICON` 设置标题栏/任务栏/Alt-Tab 图标（数据内嵌在 `cmd/desktop_linux/x11_icon_data.h`，含 16/24/32/48/64/128 六档）；与 Windows 桌面图标同为 `#1C2230` 圆角方块 + 白色 “M”。资源由 `python scripts/linux/gen_linux_icons.py` 生成（仅重新生成时需要 Pillow，构建不需要）。
   - Linux 的 ELF 可执行文件本身不能内嵌图标（与 Windows PE 的图标资源不同），裸二进制在文件管理器里只能显示通用可执行文件图标；需要带图标时请使用上面的 `.desktop` 启动器（CLI 用 `mooncoder.desktop`，桌面端用 `mooncoder-desktop.desktop`）。
+- 右侧工作区面板的浏览器在 Linux 上没有 WebView2，自动使用内置 HTML 正文提取模式（与 `web_fetch` 同一套清洗与私网地址拦截）；静态正文页面可正常浏览，纯 JavaScript 动态渲染的页面会明确提示提取不到正文。
 - `scripts/build_linux.sh` 打包完成后会自动删除 `_build` 与 `cmd/desktop_linux/_build` 两个临时目录，只保留 `dist-linux/` 里的最终程序；调试时可设 `KEEP_BUILD=1` 跳过清理以复用增量编译。
 - 手动 `moon build` 的原始输出（仅未清理时存在；MoonBit 在 Linux 上也可能命名成 `desktop_linux.exe` / `cli.exe`，仍是 ELF 可执行文件）：
   - `cmd/desktop_linux/_build/native/<debug|release>/build/mooncoder/desktop_linux/desktop_linux`
@@ -252,6 +254,18 @@ cmd/desktop_ui/integrations.mbt // 按设置创建运行时、spawn 监听、消
   带稳定 `key` 而非下标），主循环每帧在 `desktop_handle_events` 里统一消费；
   同一批事件在同一帧内落地（`cmd/desktop_ui/events.mbt`）。
 
+## 右侧工作区面板
+
+顶栏「工作区」按钮打开右侧面板（再次点击或 `Esc` 关闭），左边界可左右拖动调节宽度（有最小宽度与会话区最小宽度约束）：
+
+- **标签栏**：`浏览器` / 已打开的文件预览标签 / `文件`（目录浏览，原有选择…、刷新、返回上级、回到工作区根目录等能力保留）。
+- **浏览器**：地址栏输入后回车导航（缺省协议按本机/内网 `http`、其余 `https` 补全），提供后退 / 前进 / 刷新按钮与滚轮滚动；点击 gpui 界面其它区域会把键盘焦点从内嵌 WebView 交还宿主。
+  - Windows：在窗口的浏览器正文区域上覆盖内嵌 **WebView2** 子窗口渲染真实网页，每帧同步位置 / 尺寸 / 可见性 / 背景色（工作区关闭、切标签、打开设置等模态时自动隐藏），URL / 标题 / 加载状态 / 前进后退可用性由 WebView 事件回填；用户数据目录优先 `%LOCALAPPDATA%\mooncoder\webview2`，经真实读写探针校验，不可写时依次回落到 `%TEMP%`、exe 目录、当前目录。
+  - 回落：WebView2 不可用（Linux 或未安装 Runtime / 加载失败）时自动切换为**内置 HTML 正文提取模式**（与 `web_fetch` 同一套清洗、实体解码与私网/非 http(s) 拦截逻辑），只显示页面标题与纯文本正文；依赖 JavaScript 动态渲染的页面会提示提取不到正文。
+  - 新建窗口（`target=_blank`）请求会改为在当前视图内导航；导航失败/进程失败时自动回落文本模式重试当前地址。
+- **文件预览**：点击工作区文件列表中的文本文件在标签页打开（带行号、tab 展开、预换行），会话中 `write_file` / `edit` 修改到已打开文件时自动重新读取；预览标签右侧有 `✕` 关闭按钮，关闭当前标签后自动切到相邻预览（没有预览时回到 `文件` 列表）。
+- **文件改动 diff 卡片**：`write_file` / `edit` 成功后在对应消息内生成类似 OpenCode 的逐行 diff（上下文折叠、增删统计），默认折叠、点击标题展开，随消息一起持久化到会话快照与 journal。
+
 ## 使用
 
 设置（`Ctrl+,` 或菜单「设置」）分七个分区：
@@ -334,7 +348,10 @@ cmd/desktop_ui/      共享桌面界面逻辑（按领域拆分为同包多文�
   settings_spec.mbt / settings_store.mbt / settings_actions.mbt / model_config.mbt   设置表、持久化、操作与模型配置
   sessions.mbt / session.mbt / chat_runner.mbt / commands.mbt   会话、聊天执行与命令
   integrations.mbt / events.mbt / tasks.mbt   集成事件队列（回调投递 → 主循环每帧统一消费）与自动化任务
-  layout.mbt / platform.mbt / desktop_stub.c  场景几何纯函数（发射 items 在 desktop_scene_emit）、平台层与桌面 C stub
+  layout.mbt / platform.mbt / desktop_stub.c  场景几何纯函数（发射 items 在 desktop_scene_emit）、平台层与桌面 C stub（含 Windows WebView2 内嵌宿主与 POSIX 空实现）
+  diffs.mbt / diffs_wbtest.mbt   会话内 write_file/edit 文件改动 diff（LCS 行级对比、JSON 持久化、白盒测试）
+  workspace_panel.mbt / workspace_panel_wbtest.mbt   右侧工作区面板：文件预览、内置文本浏览器（WebView2 状态管理 / 文本提取回落）、拖宽重排
+  webview2/           WebView2 SDK 头文件（WebView2.h）与 WebView2Loader.dll（Windows 打包时复制到 dist-win）
 cmd/cli/             命令行入口（REPL、ANSI 界面、流式展示、斜杠命令）
 .github/workflows/   CI（Windows native：check / test / package / selftest）
 scripts/             构建与打包脚本

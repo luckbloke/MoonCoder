@@ -58,6 +58,8 @@ priv struct UiLayout {
   sidebar_del_rects : Array[(Int, @primitives.Rect)] // 侧栏会话 ✕ 删除命中区
   reasoning_headers : Array[(Int, @primitives.Rect)] // 思考过程折叠头（msg 索引）
   tool_headers : Array[(Int, @primitives.Rect)] // 工具调用折叠头（msg 索引）
+  tool_entry_headers : Array[(Int, Int, @primitives.Rect)] // 单条工具结果折叠头（msg 索引, tool_log 索引）
+  diff_headers : Array[(Int, Int, @primitives.Rect)] // 文件 diff 卡片头（msg 索引, diff 索引）
   att_rect : @primitives.Rect // 附件按钮（输入区左侧）
   inp_ws_rect : @primitives.Rect // 工作区下拉按钮（输入区）
   inp_model_rect : @primitives.Rect // 模型下拉按钮（输入区）
@@ -99,6 +101,17 @@ priv struct UiLayout {
   workspace_back_rect : @primitives.Rect // 工作区：返回上级目录
   workspace_root_rect : @primitives.Rect // 工作区：返回代理工作区根目录
   workspace_file_rects : Array[(String, @primitives.Rect)] // 工作区文件/文件夹点击
+  workspace_panel_rect : @primitives.Rect // 工作区面板整体
+  workspace_resize_rect : @primitives.Rect // 工作区左边界左右拖动调节宽度命中区
+  workspace_content_rect : @primitives.Rect // 工作区标签栏下方内容区（滚轮）
+  workspace_tab_rects : Array[(String, @primitives.Rect)] // 工作区标签页（key, 命中区）
+  workspace_tab_close_rects : Array[(String, @primitives.Rect)] // 预览标签 ✕ 关闭按钮（key, 命中区）
+  browser_url_rect : @primitives.Rect // 浏览器地址栏
+  browser_back_rect : @primitives.Rect // 浏览器后退
+  browser_forward_rect : @primitives.Rect // 浏览器前进
+  browser_reload_rect : @primitives.Rect // 浏览器刷新
+  browser_body_rect : @primitives.Rect // 浏览器正文区
+  preview_body_rect : @primitives.Rect // 文件预览正文区
   queue_rect : @primitives.Rect // 待发送消息队列区域（输入框上方）
   queue_remove_rects : Array[(Int, @primitives.Rect)] // 队列卡片 ✕（队列内下标）
   queue_edit_rects : Array[(Int, @primitives.Rect)] // 队列卡片 ✎ 编辑
@@ -192,6 +205,8 @@ fn desktop_default_layout() -> UiLayout {
     sidebar_del_rects: [],
     reasoning_headers: [],
     tool_headers: [],
+    tool_entry_headers: [],
+    diff_headers: [],
     att_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     inp_ws_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     inp_model_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
@@ -233,6 +248,17 @@ fn desktop_default_layout() -> UiLayout {
     workspace_back_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     workspace_root_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     workspace_file_rects: [],
+    workspace_panel_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    workspace_resize_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    workspace_content_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    workspace_tab_rects: [],
+    workspace_tab_close_rects: [],
+    browser_url_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    browser_back_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    browser_forward_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    browser_reload_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    browser_body_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
+    preview_body_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     queue_rect: desktop_rect(0.0, 0.0, 0.0, 0.0),
     queue_remove_rects: [],
     queue_edit_rects: [],
@@ -329,7 +355,12 @@ priv struct DesktopCtx {
   cursor_kind : Ref[Int] // 0 arrow, 1 hand, 2 text
   sidebar_open : Ref[Bool]
   workspace_open : Ref[Bool]
+  workspace_w : Ref[Double] // 工作区面板宽度（可左右拖动调节，默认 WORKSPACE_W）
+  workspace_resize_drag : Ref[Bool] // 正在拖动工作区左边界调节宽度
   workspace_files : Ref[Array[String]]
+  workspace_tab : Ref[String] // 当前标签："files" / "browser" / "file:<abs>"
+  workspace_preview_tabs : Ref[Array[WpTab]] // 已打开的文件预览标签
+  browser : Ref[BrowserState] // 内置文本浏览器状态
   workspace_path : Ref[String] // 代理工作目录（真正影响 tool cwd / list_dir）
   workspace_browse_path : Ref[String] // 工作区面板浏览路径（只读浏览，不改变 cwd）
   workspace_dirs : Ref[Array[String]] // 输入区工作区下拉的子目录候选
@@ -491,7 +522,10 @@ const HEADER_H : Double = 40.0
 const SEND_W : Double = 96.0
 const TOOLBAR_H : Double = 46.0
 const SIDEBAR_W : Double = 232.0
-const WORKSPACE_W : Double = 240.0
+const WORKSPACE_W : Double = 240.0 // 工作区默认宽度
+const WORKSPACE_MIN_W : Double = 180.0 // 工作区最小宽度（保证浏览器导航栏/标签仍可用）
+const MIN_CHAT_W : Double = 320.0 // 拖宽工作区时给会话区/输入区保留的最小宽度
+const WP_TAB_H : Double = 34.0 // 工作区面板顶部标签栏高度
 /// 设置正文每格滚轮的滚动像素（略大于一个字段行距，滚动手感贴近系统列表）
 const SETTINGS_SCROLL_STEP : Double = 48.0
 const STATUS_H : Double = 26.0
